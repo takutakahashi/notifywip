@@ -58,6 +58,10 @@ const registrationSchema = z.object({ username: z.string().min(3).max(64).regex(
 
 app.post('/api/auth/register/options', zValidator('json', registrationSchema), async (c) => {
   const { username, displayName } = c.req.valid('json');
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM users WHERE created_at < datetime('now', '-10 minutes') AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)"),
+    c.env.DB.prepare('DELETE FROM users WHERE username = ? COLLATE NOCASE AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)').bind(username),
+  ]);
   const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').bind(username).first();
   if (existing) return c.json({ error: 'This username is already registered' }, 409);
   const userId = crypto.randomUUID();
@@ -78,14 +82,31 @@ app.post('/api/auth/register/options', zValidator('json', registrationSchema), a
   return c.json({ userId, options });
 });
 
+app.post('/api/auth/register/cancel', async (c) => {
+  const { userId } = await c.req.json<{ userId?: string }>();
+  if (!userId) return c.json({ ok: true });
+  await c.env.DB.prepare('DELETE FROM users WHERE id = ? AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)')
+    .bind(userId).run();
+  return c.json({ ok: true });
+});
+
 app.post('/api/auth/register/verify', async (c) => {
   const body = await c.req.json<{ userId: string; response: Parameters<typeof verifyRegistrationResponse>[0]['response'] }>();
   const challenge = await c.env.DB.prepare("SELECT id, challenge FROM auth_challenges WHERE user_id = ? AND kind = 'registration' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1")
     .bind(body.userId, Math.floor(Date.now() / 1000)).first<{ id: string; challenge: string }>();
   if (!challenge) return c.json({ error: 'Registration challenge expired' }, 400);
   const { rpID, origin } = relyingParty(c.req.url);
-  const result = await verifyRegistrationResponse({ response: body.response, expectedChallenge: challenge.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
-  if (!result.verified || !result.registrationInfo) return c.json({ error: 'Passkey verification failed' }, 400);
+  let result: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
+  try {
+    result = await verifyRegistrationResponse({ response: body.response, expectedChallenge: challenge.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
+  } catch {
+    await c.env.DB.prepare('DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)').bind(body.userId).run();
+    return c.json({ error: 'Passkey verification failed' }, 400);
+  }
+  if (!result.verified || !result.registrationInfo) {
+    await c.env.DB.prepare('DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)').bind(body.userId).run();
+    return c.json({ error: 'Passkey verification failed' }, 400);
+  }
   const info = result.registrationInfo;
   await c.env.DB.batch([
     c.env.DB.prepare('INSERT INTO passkeys (credential_id, user_id, public_key, counter, transports, device_type, backed_up) VALUES (?, ?, ?, ?, ?, ?, ?)')
