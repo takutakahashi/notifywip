@@ -247,8 +247,18 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 });
 
 app.get('/api/statuses', auth, async (c) => {
-  const rows = await c.env.DB.prepare('SELECT id, ciphertext, created_at FROM status_updates WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(c.get('userId')).all();
+  await c.env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)).run();
+  const rows = await c.env.DB.prepare('SELECT id, ciphertext, created_at, read_at, delete_after FROM status_updates WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(c.get('userId')).all();
   return c.json(rows.results);
+});
+
+app.patch('/api/statuses/:id/read', auth, async (c) => {
+  const { completed } = await c.req.json<{ completed: boolean }>();
+  const now = Math.floor(Date.now() / 1000);
+  const result = await c.env.DB.prepare('UPDATE status_updates SET read_at = COALESCE(read_at, ?), delete_after = CASE WHEN ? THEN COALESCE(delete_after, ? + 1800) ELSE NULL END WHERE id = ? AND user_id = ?')
+    .bind(now, completed ? 1 : 0, now, c.req.param('id'), c.get('userId')).run();
+  if (!result.meta.changes) return c.json({ error: 'Status report not found' }, 404);
+  return c.json({ readAt: now, deleteAfter: completed ? now + 1800 : null });
 });
 
 app.delete('/api/statuses/:id', auth, async (c) => {
@@ -345,4 +355,9 @@ app.post('/mcp', async (c) => {
 
 app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext) {
+    context.waitUntil(env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)).run());
+  },
+};
