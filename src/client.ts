@@ -54,14 +54,14 @@ const unwrapPrivateKey = async (bundle: string, wrappingKey: CryptoKey): Promise
   return crypto.subtle.importKey('pkcs8', raw, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
 };
 
-const login = async (username: string): Promise<void> => {
-  const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/login/options', { method: 'POST', body: JSON.stringify({ username }) });
+const login = async (): Promise<void> => {
+  const { authId, options } = await request<{ authId: string; options: Record<string, unknown> }>('/api/auth/login/options', { method: 'POST' });
   const credential = await navigator.credentials.get({ publicKey: publicKeyOptions(options, 'get') as PublicKeyCredentialRequestOptions }) as PublicKeyCredential | null;
   if (!credential) throw new Error('Passkey authentication was cancelled');
   const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { results?: { first?: unknown } } };
   const prf = extensions.prf?.results?.first;
   if (!prf) throw new Error('This passkey or browser does not support secure PRF key derivation');
-  await request('/api/auth/login/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
+  await request('/api/auth/login/verify', { method: 'POST', body: JSON.stringify({ authId, response: serializeCredential(credential) }) });
   const wrappingKey = await deriveWrappingKey(prf);
   const me = await request<{ username: string; display_name: string; ready: number }>('/api/me');
   if (me.ready) {
@@ -91,18 +91,17 @@ const decryptStatus = async (envelope: EncryptedEnvelope): Promise<StatusPayload
 const wordmark = () => `<div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>NotifyWIP</div>`;
 
 const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
-  app.innerHTML = `<main class="landing"><section class="hero">${wordmark()}<div class="hero-copy"><h1>AIの作業を、静かに見守る</h1><p>作業の現在地、完了したこと、あなたの判断が必要なこと。AIから届く報告を、Passkeyで開く運用画面です。</p></div><div class="signal-preview">${signal('in_progress')}${signal('done')}${signal('need_action')}<span>暗号化されたまま届き、あなたの端末でだけ開きます</span></div></section><section class="auth-side"><div class="auth-card"><h2>${mode === 'login' ? '状況を確認' : '最初のPasskeyを登録'}</h2><p>${mode === 'login' ? 'Passkeyで本人確認し、暗号化された報告をこの端末で復号します' : 'アカウント名と表示名を決めて、端末のPasskeyを登録します'}</p><div class="tabs"><button class="tab ${mode === 'login' ? 'active' : ''}" data-mode="login">ログイン</button><button class="tab ${mode === 'register' ? 'active' : ''}" data-mode="register">新規登録</button></div><form id="auth-form"><div class="field"><label for="username">アカウント名</label><input id="username" name="username" autocomplete="username webauthn" minlength="3" required /></div>${mode === 'register' ? '<div class="field"><label for="displayName">表示名</label><input id="displayName" name="displayName" autocomplete="name" required /></div>' : ''}<button class="primary" type="submit">${mode === 'login' ? 'Passkeyで開く' : 'Passkeyを登録'}</button></form>${error ? `<div class="error" role="alert">${error}</div>` : ''}<div class="privacy-note">サーバーには復号鍵を保存しません。WebAuthn PRFに対応したPasskeyとブラウザが必要です。</div></div></section></main>`;
+  app.innerHTML = `<main class="landing"><section class="hero">${wordmark()}<div class="hero-copy"><h1>AIの作業を、静かに見守る</h1><p>作業の現在地、完了したこと、あなたの判断が必要なこと。AIから届く報告を、Passkeyで開く運用画面です。</p></div><div class="signal-preview">${signal('in_progress')}${signal('done')}${signal('need_action')}<span>暗号化されたまま届き、あなたの端末でだけ開きます</span></div></section><section class="auth-side"><div class="auth-card"><h2>${mode === 'login' ? '状況を確認' : '最初のPasskeyを登録'}</h2><p>${mode === 'login' ? '使用するPasskeyを選ぶと、暗号化された報告をこの端末で復号します' : 'Passkeyの選択画面で見分けるための表示名を決めます'}</p><div class="tabs"><button class="tab ${mode === 'login' ? 'active' : ''}" data-mode="login">ログイン</button><button class="tab ${mode === 'register' ? 'active' : ''}" data-mode="register">新規登録</button></div><form id="auth-form">${mode === 'register' ? '<div class="field"><label for="displayName">表示名</label><input id="displayName" name="displayName" autocomplete="name" required /></div>' : ''}<button class="primary" type="submit">${mode === 'login' ? 'Passkeyを選ぶ' : 'Passkeyを登録'}</button></form>${error ? `<div class="error" role="alert">${error}</div>` : ''}<div class="privacy-note">サーバーには復号鍵を保存しません。WebAuthn PRFに対応したPasskeyとブラウザが必要です。</div></div></section></main>`;
   document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((button) => button.onclick = () => renderAuth(button.dataset.mode as 'login' | 'register'));
   document.querySelector<HTMLFormElement>('#auth-form')!.onsubmit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
-    const username = String(form.get('username'));
     let pendingRegistrationUserId: string | null = null;
     try {
       if (!window.PublicKeyCredential) throw new Error('This browser does not support Passkeys');
       if (mode === 'register') {
         const displayName = String(form.get('displayName'));
-        const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/register/options', { method: 'POST', body: JSON.stringify({ username, displayName }) });
+        const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/register/options', { method: 'POST', body: JSON.stringify({ displayName }) });
         pendingRegistrationUserId = userId;
         const credential = await navigator.credentials.create({ publicKey: publicKeyOptions(options, 'create') as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
         if (!credential) throw new Error('Passkey registration was cancelled');
@@ -111,7 +110,7 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
         await request('/api/auth/register/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
         pendingRegistrationUserId = null;
       }
-      await login(username);
+      await login();
       await renderDashboard();
     } catch (cause) {
       if (pendingRegistrationUserId) {
@@ -122,7 +121,7 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
   };
 };
 
-const shell = (page: 'statuses' | 'tokens', body: string) => `<div class="shell"><aside class="sidebar">${wordmark()}<nav class="nav"><button class="${page === 'statuses' ? 'active' : ''}" data-page="statuses">稼働状況</button><button class="${page === 'tokens' ? 'active' : ''}" data-page="tokens">MCP接続</button></nav><div class="account"><strong>${escapeHtml(currentUser?.display_name ?? '')}</strong><span>@${escapeHtml(currentUser?.username ?? '')}</span></div></aside><main class="content">${body}</main></div>`;
+const shell = (page: 'statuses' | 'tokens', body: string) => `<div class="shell"><aside class="sidebar">${wordmark()}<nav class="nav"><button class="${page === 'statuses' ? 'active' : ''}" data-page="statuses">稼働状況</button><button class="${page === 'tokens' ? 'active' : ''}" data-page="tokens">MCP接続</button></nav><div class="account"><strong>${escapeHtml(currentUser?.display_name ?? '')}</strong><span>Passkeyで保護</span></div></aside><main class="content">${body}</main></div>`;
 
 const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : renderDashboard());
 

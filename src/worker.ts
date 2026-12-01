@@ -9,7 +9,6 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import type { AuthenticatorTransportFuture } from '@simplewebauthn/server';
 import { z } from 'zod';
 import { randomBase64url, sha256, base64urlToBytes, bytesToBase64url } from './crypto';
 import type { EncryptedEnvelope, StatusPayload } from './shared';
@@ -23,6 +22,7 @@ type Variables = { userId: string };
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 const SESSION_COOKIE = 'notifywip_session';
 const DAY = 86_400;
+const PRF_SALT = 'ujtoJmNJ7cG3M3FMH-gFy2W8aM0yfJ1KYK-cQiEuE5M';
 
 app.use('*', secureHeaders({
   contentSecurityPolicy: {
@@ -54,23 +54,17 @@ const auth: MiddlewareHandler<{ Bindings: Env; Variables: Variables }> = async (
   await next();
 };
 
-const registrationSchema = z.object({ username: z.string().min(3).max(64).regex(/^[a-zA-Z0-9._-]+$/), displayName: z.string().min(1).max(80) });
+const registrationSchema = z.object({ displayName: z.string().min(1).max(80) });
 
 app.post('/api/auth/register/options', zValidator('json', registrationSchema), async (c) => {
-  const { username, displayName } = c.req.valid('json');
-  await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM users WHERE created_at < datetime('now', '-10 minutes') AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)"),
-    c.env.DB.prepare('DELETE FROM users WHERE username = ? COLLATE NOCASE AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)').bind(username),
-  ]);
-  const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').bind(username).first();
-  if (existing) return c.json({ error: 'This username is already registered' }, 409);
+  const { displayName } = c.req.valid('json');
+  await c.env.DB.prepare("DELETE FROM users WHERE created_at < datetime('now', '-10 minutes') AND public_encryption_key IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id)").run();
   const userId = crypto.randomUUID();
-  const prfSalt = randomBase64url();
   await c.env.DB.prepare('INSERT INTO users (id, username, display_name, prf_salt) VALUES (?, ?, ?, ?)')
-    .bind(userId, username, displayName, prfSalt).run();
+    .bind(userId, `passkey-${userId}`, displayName, PRF_SALT).run();
   const { rpID } = relyingParty(c.req.url);
   const options = await generateRegistrationOptions({
-    rpName: 'NotifyWIP', rpID, userName: username, userDisplayName: displayName,
+    rpName: 'NotifyWIP', rpID, userName: userId, userDisplayName: displayName,
     userID: new TextEncoder().encode(userId),
     attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -116,29 +110,24 @@ app.post('/api/auth/register/verify', async (c) => {
   return c.json({ verified: true });
 });
 
-const loginOptionsSchema = z.object({ username: z.string().min(1).max(64) });
-app.post('/api/auth/login/options', zValidator('json', loginOptionsSchema), async (c) => {
-  const { username } = c.req.valid('json');
-  const user = await c.env.DB.prepare('SELECT id, prf_salt FROM users WHERE username = ? COLLATE NOCASE').bind(username).first<{ id: string; prf_salt: string }>();
-  if (!user) return c.json({ error: 'No account matches that username' }, 404);
-  const credentials = await c.env.DB.prepare('SELECT credential_id, transports FROM passkeys WHERE user_id = ?').bind(user.id).all<{ credential_id: string; transports: string }>();
+app.post('/api/auth/login/options', async (c) => {
   const { rpID } = relyingParty(c.req.url);
   const options = await generateAuthenticationOptions({
     rpID, userVerification: 'required',
-    allowCredentials: credentials.results.map((credential) => ({ id: credential.credential_id, transports: JSON.parse(credential.transports) as AuthenticatorTransportFuture[] })),
-    extensions: { prf: { eval: { first: user.prf_salt } } } as unknown as AuthenticationExtensionsClientInputs,
+    extensions: { prf: { eval: { first: PRF_SALT } } } as unknown as AuthenticationExtensionsClientInputs,
   });
-  await c.env.DB.prepare('INSERT INTO auth_challenges (id, user_id, kind, challenge, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(crypto.randomUUID(), user.id, 'authentication', options.challenge, Math.floor(Date.now() / 1000) + 300).run();
-  return c.json({ userId: user.id, options });
+  const authId = crypto.randomUUID();
+  await c.env.DB.prepare('INSERT INTO login_challenges (id, challenge, expires_at) VALUES (?, ?, ?)')
+    .bind(authId, options.challenge, Math.floor(Date.now() / 1000) + 300).run();
+  return c.json({ authId, options });
 });
 
 app.post('/api/auth/login/verify', async (c) => {
-  const body = await c.req.json<{ userId: string; response: Parameters<typeof verifyAuthenticationResponse>[0]['response'] }>();
-  const challenge = await c.env.DB.prepare("SELECT id, challenge FROM auth_challenges WHERE user_id = ? AND kind = 'authentication' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1")
-    .bind(body.userId, Math.floor(Date.now() / 1000)).first<{ id: string; challenge: string }>();
-  const passkey = await c.env.DB.prepare('SELECT credential_id, public_key, counter, transports FROM passkeys WHERE credential_id = ? AND user_id = ?')
-    .bind(body.response.id, body.userId).first<{ credential_id: string; public_key: string; counter: number; transports: string }>();
+  const body = await c.req.json<{ authId: string; response: Parameters<typeof verifyAuthenticationResponse>[0]['response'] }>();
+  const challenge = await c.env.DB.prepare('SELECT id, challenge FROM login_challenges WHERE id = ? AND expires_at > ?')
+    .bind(body.authId, Math.floor(Date.now() / 1000)).first<{ id: string; challenge: string }>();
+  const passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE credential_id = ?')
+    .bind(body.response.id).first<{ credential_id: string; user_id: string; public_key: string; counter: number; transports: string }>();
   if (!challenge || !passkey) return c.json({ error: 'Authentication challenge expired' }, 400);
   const { rpID, origin } = relyingParty(c.req.url);
   const result = await verifyAuthenticationResponse({
@@ -149,8 +138,8 @@ app.post('/api/auth/login/verify', async (c) => {
   const sessionToken = randomBase64url(32);
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE passkeys SET counter = ? WHERE credential_id = ?').bind(result.authenticationInfo.newCounter, passkey.credential_id),
-    c.env.DB.prepare('DELETE FROM auth_challenges WHERE id = ?').bind(challenge.id),
-    c.env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(sessionToken), body.userId, Math.floor(Date.now() / 1000) + DAY * 7),
+    c.env.DB.prepare('DELETE FROM login_challenges WHERE id = ?').bind(challenge.id),
+    c.env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(sessionToken), passkey.user_id, Math.floor(Date.now() / 1000) + DAY * 7),
   ]);
   setCookie(c, SESSION_COOKIE, sessionToken, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: DAY * 7 });
   return c.json({ verified: true });
