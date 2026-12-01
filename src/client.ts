@@ -98,16 +98,14 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const username = String(form.get('username'));
     try {
-      if (!window.PublicKeyCredential || !PublicKeyCredential.getClientCapabilities) throw new Error('This browser does not provide the required Passkey capabilities');
-      const capabilities = await PublicKeyCredential.getClientCapabilities();
-      if (!capabilities.prf) throw new Error('This browser does not support Passkey PRF, which is required for decryption');
+      if (!window.PublicKeyCredential) throw new Error('This browser does not support Passkeys');
       if (mode === 'register') {
         const displayName = String(form.get('displayName'));
         const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/register/options', { method: 'POST', body: JSON.stringify({ username, displayName }) });
         const credential = await navigator.credentials.create({ publicKey: publicKeyOptions(options, 'create') as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
         if (!credential) throw new Error('Passkey registration was cancelled');
         const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { enabled?: boolean } };
-        if (!extensions.prf?.enabled) throw new Error('The created Passkey does not support PRF decryption');
+        if (!extensions.prf?.enabled) throw new Error('This Passkey provider does not support PRF decryption. Try a device-bound Passkey such as Chrome with Windows Hello, Touch ID, or Android screen lock.');
         await request('/api/auth/register/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
       }
       await login(username);
