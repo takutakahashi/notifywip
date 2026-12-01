@@ -64,7 +64,7 @@ app.post('/api/auth/register/options', zValidator('json', registrationSchema), a
     .bind(userId, `passkey-${userId}`, displayName, PRF_SALT).run();
   const { rpID } = relyingParty(c.req.url);
   const options = await generateRegistrationOptions({
-    rpName: 'NotifyWIP', rpID, userName: userId, userDisplayName: displayName,
+    rpName: 'NotifyWIP', rpID, userName: `${displayName} (${userId.slice(0, 8)})`, userDisplayName: displayName,
     userID: new TextEncoder().encode(userId),
     attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -128,7 +128,8 @@ app.post('/api/auth/login/verify', async (c) => {
     .bind(body.authId, Math.floor(Date.now() / 1000)).first<{ id: string; challenge: string }>();
   const passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE credential_id = ?')
     .bind(body.response.id).first<{ credential_id: string; user_id: string; public_key: string; counter: number; transports: string }>();
-  if (!challenge || !passkey) return c.json({ error: 'Authentication challenge expired' }, 400);
+  if (!challenge) return c.json({ error: 'Authentication challenge expired. Choose your Passkey again.', code: 'challenge_expired' }, 400);
+  if (!passkey) return c.json({ error: 'This Passkey is no longer registered. Remove the old NotifyWIP Passkey from your provider, then use the newly registered one.', code: 'credential_not_found' }, 404);
   const { rpID, origin } = relyingParty(c.req.url);
   const result = await verifyAuthenticationResponse({
     response: body.response, expectedChallenge: challenge.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
