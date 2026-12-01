@@ -248,8 +248,26 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 
 app.get('/api/statuses', auth, async (c) => {
   await c.env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)).run();
-  const rows = await c.env.DB.prepare('SELECT id, ciphertext, created_at, read_at, delete_after FROM status_updates WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(c.get('userId')).all();
+  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at, status_updates.delete_after FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
   return c.json(rows.results);
+});
+
+app.patch('/api/agents/:id/read', auth, async (c) => {
+  const { completed } = await c.req.json<{ completed: boolean }>();
+  const now = Math.floor(Date.now() / 1000);
+  await c.env.DB.prepare('UPDATE status_updates SET read_at = COALESCE(read_at, ?), delete_after = CASE WHEN ? THEN COALESCE(delete_after, ? + 1800) ELSE NULL END WHERE agent_id = ? AND user_id = ?')
+    .bind(now, completed ? 1 : 0, now, c.req.param('id'), c.get('userId')).run();
+  return c.json({ ok: true });
+});
+
+app.delete('/api/agents/:id', auth, async (c) => {
+  const agent = await c.env.DB.prepare('SELECT id FROM agents WHERE id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')).first();
+  if (!agent) return c.json({ error: 'Agent not found' }, 404);
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM status_updates WHERE agent_id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')),
+    c.env.DB.prepare('DELETE FROM agents WHERE id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')),
+  ]);
+  return c.json({ ok: true });
 });
 
 app.patch('/api/statuses/:id/read', auth, async (c) => {
@@ -283,6 +301,7 @@ app.get('/api/tokens', auth, async (c) => {
 });
 
 const statusSchema = z.object({
+  agent_id: z.string().uuid(),
   title: z.string().min(1).max(160),
   status: z.enum(['in_progress', 'done', 'need_action']),
   tasks: z.array(z.object({ status: z.enum(['in_progress', 'done', 'need_action']), comment: z.string().min(1).max(2000), timestamp: z.string().datetime() })).max(100),
@@ -313,11 +332,16 @@ app.post('/mcp', async (c) => {
     id: request.id,
     result: {
       tools: [{
+        name: 'start_agent',
+        description: 'Start a new agent run and receive the agent_id required by publish_status',
+        inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Human-readable agent or run name' } }, required: ['name'] },
+      }, {
         name: 'publish_status',
         description: 'Publish an encrypted AI work status and its chronological task updates',
         inputSchema: {
           type: 'object',
           properties: {
+            agent_id: { type: 'string', description: 'ID returned by start_agent' },
             title: { type: 'string' },
             status: { type: 'string', enum: ['in_progress', 'done', 'need_action'] },
             tasks: {
@@ -333,19 +357,30 @@ app.post('/mcp', async (c) => {
               },
             },
           },
-          required: ['title', 'status', 'tasks'],
+          required: ['agent_id', 'title', 'status', 'tasks'],
         },
       }],
     },
   });
+  if (request.method === 'tools/call' && request.params?.name === 'start_agent') {
+    const parsed = z.object({ name: z.string().min(1).max(120) }).safeParse(request.params.arguments);
+    if (!parsed.success) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: z.prettifyError(parsed.error) } });
+    const agentId = crypto.randomUUID();
+    await c.env.DB.prepare('INSERT INTO agents (id, user_id, token_id, name) VALUES (?, ?, ?, ?)').bind(agentId, apiToken.user_id, apiToken.id, parsed.data.name).run();
+    return c.json({ jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text: `Agent started: ${agentId}. Use this agent_id for every publish_status call in this run.` }], structuredContent: { agent_id: agentId } } });
+  }
   if (request.method === 'tools/call' && request.params?.name === 'publish_status') {
     if (!apiToken.public_encryption_key) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32002, message: 'Account encryption is not initialized' } });
     const parsed = statusSchema.safeParse(request.params.arguments);
     if (!parsed.success) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: z.prettifyError(parsed.error) } });
-    const envelope = await encryptStatus(apiToken.public_encryption_key, parsed.data);
+    const { agent_id: agentId, ...payload } = parsed.data;
+    const agent = await c.env.DB.prepare('SELECT id FROM agents WHERE id = ? AND token_id = ? AND user_id = ?').bind(agentId, apiToken.id, apiToken.user_id).first();
+    if (!agent) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown agent_id. Call start_agent first.' } });
+    const envelope = await encryptStatus(apiToken.public_encryption_key, payload);
     const id = crypto.randomUUID();
     await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO status_updates (id, user_id, token_id, ciphertext) VALUES (?, ?, ?, ?)').bind(id, apiToken.user_id, apiToken.id, JSON.stringify(envelope)),
+      c.env.DB.prepare('INSERT INTO status_updates (id, user_id, token_id, agent_id, ciphertext) VALUES (?, ?, ?, ?, ?)').bind(id, apiToken.user_id, apiToken.id, agentId, JSON.stringify(envelope)),
+      c.env.DB.prepare('UPDATE agents SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').bind(agentId),
       c.env.DB.prepare('UPDATE api_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?').bind(apiToken.id),
     ]);
     return c.json({ jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text: `Status published: ${id}` }], structuredContent: { id } } });

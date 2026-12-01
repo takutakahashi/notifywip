@@ -179,51 +179,19 @@ const shell = (page: 'statuses' | 'tokens' | 'passkeys', body: string) => `<div 
 const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : button.dataset.page === 'passkeys' ? renderPasskeys() : renderDashboard());
 
 const renderDashboard = async () => {
-  const rows = await request<Array<{ id: string; ciphertext: string; created_at: string; read_at: number | null }>>('/api/statuses');
+  const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string; read_at: number | null }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
-  const cards = decrypted.map(({ id, created_at, read_at, payload }) => {
-    const elapsed = read_at ? Math.max(0, Date.now() / 1000 - read_at) : 0;
-    const hidden = payload.status === 'done' && read_at ? Math.min(payload.tasks.length, Math.floor(elapsed / Math.max(1, 900 / Math.max(1, payload.tasks.length)))) : 0;
-    const visibleTasks = payload.tasks.slice(hidden);
-    const latestTask = visibleTasks.at(-1);
-    const taskRow = (task: StatusPayload['tasks'][number]) => `<div class="task" data-status="${task.status}"><p>${escapeHtml(task.comment)}</p><time>${label[task.status]} · ${formatTime(task.timestamp)}</time></div>`;
-    const history = visibleTasks.length > 1
-      ? `<details class="task-history"><summary>履歴 ${visibleTasks.length}件</summary><div class="timeline">${visibleTasks.map(taskRow).join('')}</div></details>`
-      : '';
-    return `<article class="status-card ${read_at ? 'is-read' : 'is-unread'}" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><div class="status-actions"><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span>${read_at ? '<span class="read-state">既読</span>' : `<button class="mark-read" data-read-status="${id}" data-completed="${payload.status === 'done'}">まとめて既読</button>`}<button class="status-delete" type="button" data-delete-status="${id}" aria-label="${escapeHtml(payload.title)}を削除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg></button></div></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスクはすべて確認済みです</p>'}${history}</article>`;
+  const grouped = new Map<string, typeof decrypted>();
+  decrypted.forEach((item) => grouped.set(item.agent_id, [...(grouped.get(item.agent_id) ?? []), item]));
+  const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
+    const latest = reports[0]!; const unread = reports.some((item) => !item.read_at);
+    const details = reports.map((item) => `<article class="agent-event"><header><strong>${escapeHtml(item.payload.title)}</strong><time>${formatTime(item.created_at)}</time></header>${item.payload.tasks.map((task) => `<p>${escapeHtml(task.comment)}</p>`).join('')}</article>`).join('');
+    return `<details class="agent-row ${unread ? 'is-unread' : ''}"><summary><span class="agent-main">${signal(latest.payload.status)}<span><strong>${escapeHtml(latest.agent_name)}</strong><small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions">${unread ? `<button data-read-agent="${agentId}" data-completed="${latest.payload.status === 'done'}">まとめて既読</button>` : '<span>既読</span>'}<button data-delete-agent="${agentId}" data-agent-name="${escapeHtml(latest.agent_name)}">削除</button></span></summary><div class="agent-timeline">${details}</div></details>`;
   }).join('');
-  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}<dialog class="confirm-dialog" id="delete-dialog"><form method="dialog"><h2>この報告を削除しますか</h2><p><strong id="delete-title"></strong>を削除すると元に戻せません</p><div class="dialog-error" id="delete-error" role="alert"></div><div class="dialog-actions"><button class="secondary" value="cancel">キャンセル</button><button class="danger" id="confirm-delete" type="button">削除</button></div></form></dialog>`;
+  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
-  document.querySelectorAll<HTMLButtonElement>('[data-read-status]').forEach((button) => button.onclick = async () => { await request(`/api/statuses/${button.dataset.readStatus}/read`, { method: 'PATCH', body: JSON.stringify({ completed: button.dataset.completed === 'true' }) }); await renderDashboard(); });
-  const deleteDialog = document.querySelector<HTMLDialogElement>('#delete-dialog')!;
-  const deleteTitle = document.querySelector<HTMLElement>('#delete-title')!;
-  const deleteError = document.querySelector<HTMLElement>('#delete-error')!;
-  const confirmDelete = document.querySelector<HTMLButtonElement>('#confirm-delete')!;
-  let pendingDelete: { id: string; title: string } | null = null;
-  document.querySelectorAll<HTMLButtonElement>('[data-delete-status]').forEach((button) => {
-    button.onclick = () => {
-      const report = decrypted.find(({ id }) => id === button.dataset.deleteStatus);
-      if (!report) return;
-      pendingDelete = { id: report.id, title: report.payload.title };
-      deleteTitle.textContent = report.payload.title;
-      deleteError.textContent = '';
-      deleteDialog.showModal();
-    };
-  });
-  deleteDialog.addEventListener('close', () => { pendingDelete = null; });
-  confirmDelete.onclick = async () => {
-    if (!pendingDelete) return;
-    confirmDelete.disabled = true;
-    deleteError.textContent = '';
-    try {
-      await request(`/api/statuses/${encodeURIComponent(pendingDelete.id)}`, { method: 'DELETE' });
-      deleteDialog.close();
-      await renderDashboard();
-    } catch (cause) {
-      deleteError.textContent = cause instanceof Error ? cause.message : '削除できませんでした';
-      confirmDelete.disabled = false;
-    }
-  };
+  document.querySelectorAll<HTMLButtonElement>('[data-read-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); await request(`/api/agents/${button.dataset.readAgent}/read`, { method: 'PATCH', body: JSON.stringify({ completed: button.dataset.completed === 'true' }) }); await renderDashboard(); });
+  document.querySelectorAll<HTMLButtonElement>('[data-delete-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); if (confirm(`${button.dataset.agentName}と通知履歴を削除しますか`)) { await request(`/api/agents/${button.dataset.deleteAgent}`, { method: 'DELETE' }); await renderDashboard(); } });
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
     if (currentUser) await removeStoredPrivateKey(currentUser.id);
     await request('/api/auth/logout', { method: 'POST' });
