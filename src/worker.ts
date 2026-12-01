@@ -64,12 +64,12 @@ app.post('/api/auth/register/options', zValidator('json', registrationSchema), a
     .bind(userId, `passkey-${userId}`, displayName, PRF_SALT).run();
   const { rpID } = relyingParty(c.req.url);
   const options = await generateRegistrationOptions({
-    rpName: 'NotifyWIP', rpID, userName: `${displayName} (${userId.slice(0, 8)})`, userDisplayName: displayName,
+    rpName: 'NotifyWIP', rpID, userName: displayName, userDisplayName: displayName,
     userID: new TextEncoder().encode(userId),
     attestationType: 'none',
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
     supportedAlgorithmIDs: [-7, -257],
-    extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
+    extensions: { prf: { eval: { first: PRF_SALT } } } as unknown as AuthenticationExtensionsClientInputs,
   });
   await c.env.DB.prepare('INSERT INTO auth_challenges (id, user_id, kind, challenge, expires_at) VALUES (?, ?, ?, ?, ?)')
     .bind(crypto.randomUUID(), userId, 'registration', options.challenge, Math.floor(Date.now() / 1000) + 300).run();
@@ -131,16 +131,24 @@ app.post('/api/auth/login/verify', async (c) => {
     .bind(body.response.id).first<{ credential_id: string; user_id: string; public_key: string; counter: number; transports: string }>();
   if (!challenge) return c.json({ error: 'Authentication challenge expired. Choose your Passkey again.', code: 'challenge_expired' }, 400);
   const userHandle = body.response.response.userHandle;
+  let decodedUserHandle: string | undefined;
   if (!passkey && userHandle) {
     try {
-      const userId = new TextDecoder('utf-8', { fatal: true }).decode(base64urlToBytes(userHandle));
+      decodedUserHandle = new TextDecoder('utf-8', { fatal: true }).decode(base64urlToBytes(userHandle));
       passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE user_id = ? ORDER BY created_at DESC LIMIT 1')
-        .bind(userId).first<StoredPasskey>();
+        .bind(decodedUserHandle).first<StoredPasskey>();
     } catch {
       // An invalid user handle is treated the same as an unknown credential.
     }
   }
-  if (!passkey) return c.json({ error: 'This Passkey is no longer registered. Remove the old NotifyWIP Passkey from your provider, then use the newly registered one.', code: 'credential_not_found' }, 404);
+  if (!passkey) {
+    console.warn('Unknown Passkey credential', {
+      credentialIdPrefix: body.response.id.slice(0, 12),
+      hasUserHandle: Boolean(userHandle),
+      decodedUserHandle,
+    });
+    return c.json({ error: 'This Passkey is no longer registered. Remove the old NotifyWIP Passkey from your provider, then use the newly registered one.', code: 'credential_not_found' }, 404);
+  }
   const { rpID, origin } = relyingParty(c.req.url);
   const result = await verifyAuthenticationResponse({
     response: body.response, expectedChallenge: challenge.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,

@@ -22,12 +22,12 @@ const publicKeyOptions = (options: Record<string, unknown>, mode: 'create' | 'ge
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const converted = structuredClone(options) as Record<string, any>;
   converted.challenge = base64urlToBytes(converted.challenge);
+  if (converted.extensions?.prf?.eval?.first) converted.extensions.prf.eval.first = base64urlToBytes(converted.extensions.prf.eval.first);
   if (mode === 'create') {
     converted.user.id = base64urlToBytes(converted.user.id);
     converted.excludeCredentials = converted.excludeCredentials?.map((item: Record<string, unknown>) => ({ ...item, id: base64urlToBytes(item.id as string) }));
   } else {
     converted.allowCredentials = converted.allowCredentials?.map((item: Record<string, unknown>) => ({ ...item, id: base64urlToBytes(item.id as string) }));
-    if (converted.extensions?.prf?.eval?.first) converted.extensions.prf.eval.first = base64urlToBytes(converted.extensions.prf.eval.first);
   }
   return converted as PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions;
 };
@@ -121,8 +121,8 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
         pendingRegistrationUserId = userId;
         const credential = await navigator.credentials.create({ publicKey: publicKeyOptions(options, 'create') as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
         if (!credential) throw new Error('Passkey registration was cancelled');
-        const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { enabled?: boolean } };
-        if (!extensions.prf?.enabled) throw new Error('The selected Passkey provider did not enable PRF. Chrome is the browser, not the provider: choose “Save another way” and use Google Password Manager, Touch ID, Windows Hello on a supported system, or a PRF-capable security key.');
+        const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { enabled?: boolean; results?: { first?: unknown } } };
+        if (!extensions.prf?.enabled && !extensions.prf?.results?.first) throw new Error('The selected Passkey did not provide the encryption key required by NotifyWIP. In 1Password, update the browser extension and desktop app, then create a new Passkey.');
         await request('/api/auth/register/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
         pendingRegistrationUserId = null;
       }
