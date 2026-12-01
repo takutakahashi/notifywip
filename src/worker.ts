@@ -326,7 +326,13 @@ app.post('/mcp', async (c) => {
   if (!apiToken) return c.json({ jsonrpc: '2.0', error: { code: -32001, message: 'Invalid API token' }, id: null }, 401);
   const request = await c.req.json<{ jsonrpc: '2.0'; id?: string | number; method: string; params?: { name?: string; arguments?: unknown } }>();
   if (request.method === 'notifications/initialized') return c.body(null, 202);
-  if (request.method === 'initialize') return c.json({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'notifywip', version: '0.1.0' } } });
+  if (request.method === 'initialize') {
+    const sessionId = crypto.randomUUID();
+    const agentId = crypto.randomUUID();
+    await c.env.DB.prepare('INSERT INTO mcp_sessions (id, user_id, token_id, agent_id) VALUES (?, ?, ?, ?)').bind(sessionId, apiToken.user_id, apiToken.id, agentId).run();
+    c.header('Mcp-Session-Id', sessionId);
+    return c.json({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'notifywip', version: '0.1.0' } } });
+  }
   if (request.method === 'tools/list') return c.json({
     jsonrpc: '2.0',
     id: request.id,
@@ -365,9 +371,19 @@ app.post('/mcp', async (c) => {
   if (request.method === 'tools/call' && request.params?.name === 'start_agent') {
     const parsed = z.object({ name: z.string().min(1).max(120) }).safeParse(request.params.arguments);
     if (!parsed.success) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: z.prettifyError(parsed.error) } });
-    const agentId = crypto.randomUUID();
-    await c.env.DB.prepare('INSERT INTO agents (id, user_id, token_id, name) VALUES (?, ?, ?, ?)').bind(agentId, apiToken.user_id, apiToken.id, parsed.data.name).run();
-    return c.json({ jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text: `Agent started: ${agentId}. Use this agent_id for every publish_status call in this run.` }], structuredContent: { agent_id: agentId } } });
+    const sessionId = c.req.header('Mcp-Session-Id');
+    if (!sessionId) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Mcp-Session-Id required. Initialize the MCP session first.' } });
+    const session = await c.env.DB.prepare('SELECT agent_id FROM mcp_sessions WHERE id = ? AND token_id = ? AND user_id = ?')
+      .bind(sessionId, apiToken.id, apiToken.user_id).first<{ agent_id: string }>();
+    if (!session) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'MCP session not found. Initialize a new session.' } });
+    const result = await c.env.DB.prepare('INSERT OR IGNORE INTO agents (id, user_id, token_id, name) VALUES (?, ?, ?, ?)')
+      .bind(session.agent_id, apiToken.user_id, apiToken.id, parsed.data.name).run();
+    await c.env.DB.prepare('UPDATE mcp_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').bind(sessionId).run();
+    const reused = !result.meta.changes;
+    const message = reused
+      ? `Agent already started: ${session.agent_id}. Reusing this agent_id for the current MCP session.`
+      : `Agent started: ${session.agent_id}. Use this agent_id for every publish_status call in this run.`;
+    return c.json({ jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text: message }], structuredContent: { agent_id: session.agent_id, reused } } });
   }
   if (request.method === 'tools/call' && request.params?.name === 'publish_status') {
     if (!apiToken.public_encryption_key) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32002, message: 'Account encryption is not initialized' } });
@@ -393,6 +409,9 @@ app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 export default {
   fetch: app.fetch,
   scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext) {
-    context.waitUntil(env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)).run());
+    context.waitUntil(env.DB.batch([
+      env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)),
+      env.DB.prepare("DELETE FROM mcp_sessions WHERE last_seen_at < datetime('now', '-7 days')"),
+    ]));
   },
 };
