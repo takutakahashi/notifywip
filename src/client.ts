@@ -144,8 +144,15 @@ const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data
 const renderDashboard = async () => {
   const rows = await request<Array<{ id: string; ciphertext: string; created_at: string }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
-  const cards = decrypted.map(({ id, created_at, payload }) => `<article class="status-card" data-id="${id}"><header class="status-top">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div><span class="status-label">${label[payload.status]}</span></header><div class="timeline">${payload.tasks.map((task) => `<div class="task" data-status="${task.status}"><p>${escapeHtml(task.comment)}</p><time>${label[task.status]} · ${formatTime(task.timestamp)}</time></div>`).join('')}</div></article>`).join('');
-  const body = `<header class="page-head"><div><h1>稼働状況</h1><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}`;
+  const cards = decrypted.map(({ id, created_at, payload }) => {
+    const latestTask = payload.tasks.at(-1);
+    const taskRow = (task: StatusPayload['tasks'][number]) => `<div class="task" data-status="${task.status}"><p>${escapeHtml(task.comment)}</p><time>${label[task.status]} · ${formatTime(task.timestamp)}</time></div>`;
+    const history = payload.tasks.length > 1
+      ? `<details class="task-history"><summary>履歴 ${payload.tasks.length}件</summary><div class="timeline">${payload.tasks.map(taskRow).join('')}</div></details>`
+      : '';
+    return `<article class="status-card" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスク更新はまだありません</p>'}${history}</article>`;
+  }).join('');
+  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => { await request('/api/auth/logout', { method: 'POST' }); privateKey = null; currentUser = null; renderAuth(); };
 };
