@@ -126,9 +126,20 @@ app.post('/api/auth/login/verify', async (c) => {
   const body = await c.req.json<{ authId: string; response: Parameters<typeof verifyAuthenticationResponse>[0]['response'] }>();
   const challenge = await c.env.DB.prepare('SELECT id, challenge FROM login_challenges WHERE id = ? AND expires_at > ?')
     .bind(body.authId, Math.floor(Date.now() / 1000)).first<{ id: string; challenge: string }>();
-  const passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE credential_id = ?')
+  type StoredPasskey = { credential_id: string; user_id: string; public_key: string; counter: number; transports: string };
+  let passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE credential_id = ?')
     .bind(body.response.id).first<{ credential_id: string; user_id: string; public_key: string; counter: number; transports: string }>();
   if (!challenge) return c.json({ error: 'Authentication challenge expired. Choose your Passkey again.', code: 'challenge_expired' }, 400);
+  const userHandle = body.response.response.userHandle;
+  if (!passkey && userHandle) {
+    try {
+      const userId = new TextDecoder('utf-8', { fatal: true }).decode(base64urlToBytes(userHandle));
+      passkey = await c.env.DB.prepare('SELECT credential_id, user_id, public_key, counter, transports FROM passkeys WHERE user_id = ? ORDER BY created_at DESC LIMIT 1')
+        .bind(userId).first<StoredPasskey>();
+    } catch {
+      // An invalid user handle is treated the same as an unknown credential.
+    }
+  }
   if (!passkey) return c.json({ error: 'This Passkey is no longer registered. Remove the old NotifyWIP Passkey from your provider, then use the newly registered one.', code: 'credential_not_found' }, 404);
   const { rpID, origin } = relyingParty(c.req.url);
   const result = await verifyAuthenticationResponse({
