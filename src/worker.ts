@@ -173,7 +173,7 @@ app.post('/api/auth/logout', auth, async (c) => {
 });
 
 app.get('/api/me', auth, async (c) => {
-  const user = await c.env.DB.prepare('SELECT username, display_name, public_encryption_key IS NOT NULL AS ready FROM users WHERE id = ?').bind(c.get('userId')).first();
+  const user = await c.env.DB.prepare('SELECT id, username, display_name, public_encryption_key IS NOT NULL AS ready FROM users WHERE id = ?').bind(c.get('userId')).first();
   return c.json(user);
 });
 

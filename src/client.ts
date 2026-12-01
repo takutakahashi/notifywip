@@ -4,7 +4,42 @@ import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 let privateKey: CryptoKey | null = null;
-let currentUser: { username: string; display_name: string; ready: number } | null = null;
+type CurrentUser = { id: string; username: string; display_name: string; ready: number };
+let currentUser: CurrentUser | null = null;
+
+const keyStore = (): Promise<IDBDatabase> => new Promise((resolve, reject) => {
+  const request = indexedDB.open('notifywip', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('keys');
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+const storedPrivateKey = async (userId: string): Promise<CryptoKey | null> => {
+  const database = await keyStore();
+  return new Promise((resolve, reject) => {
+    const request = database.transaction('keys').objectStore('keys').get(userId);
+    request.onsuccess = () => resolve(request.result instanceof CryptoKey ? request.result : null);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const storePrivateKey = async (userId: string, key: CryptoKey): Promise<void> => {
+  const database = await keyStore();
+  await new Promise<void>((resolve, reject) => {
+    const request = database.transaction('keys', 'readwrite').objectStore('keys').put(key, userId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const removeStoredPrivateKey = async (userId: string): Promise<void> => {
+  const database = await keyStore();
+  await new Promise<void>((resolve, reject) => {
+    const request = database.transaction('keys', 'readwrite').objectStore('keys').delete(userId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+};
 
 class ApiError extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
@@ -79,17 +114,19 @@ const login = async (): Promise<void> => {
     throw cause;
   }
   const wrappingKey = await deriveWrappingKey(prf);
-  const me = await request<{ username: string; display_name: string; ready: number }>('/api/me');
+  const me = await request<CurrentUser>('/api/me');
   if (me.ready) {
     const bundle = await request<{ wrapped_private_key: string }>('/api/key-bundle');
     privateKey = await unwrapPrivateKey(bundle.wrapped_private_key, wrappingKey);
   } else {
     const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
-    privateKey = pair.privateKey;
+    const privateKeyData = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+    privateKey = await crypto.subtle.importKey('pkcs8', privateKeyData, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
     const publicKey = bytesToBase64url(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)));
     await request('/api/key-bundle', { method: 'PUT', body: JSON.stringify({ publicKey, wrappedPrivateKey: await wrapPrivateKey(pair.privateKey, wrappingKey) }) });
   }
   currentUser = me;
+  if (privateKey) await storePrivateKey(me.id, privateKey);
 };
 
 const signal = (status: WorkStatus = 'in_progress') => `<span class="signal ${status}" aria-hidden="true"><i></i><i></i><i></i></span>`;
@@ -154,7 +191,11 @@ const renderDashboard = async () => {
   }).join('');
   const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
-  document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => { await request('/api/auth/logout', { method: 'POST' }); privateKey = null; currentUser = null; renderAuth(); };
+  document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
+    if (currentUser) await removeStoredPrivateKey(currentUser.id);
+    await request('/api/auth/logout', { method: 'POST' });
+    privateKey = null; currentUser = null; renderAuth();
+  };
 };
 
 const renderTokens = async () => {
@@ -168,6 +209,11 @@ const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, (character) => (
 
 const boot = async () => {
   app.innerHTML = '<div class="loading">暗号化された状況を確認しています</div>';
-  try { currentUser = await request('/api/me'); renderAuth('login'); } catch { renderAuth(); }
+  try {
+    currentUser = await request<CurrentUser>('/api/me');
+    privateKey = await storedPrivateKey(currentUser.id);
+    if (privateKey) await renderDashboard();
+    else renderAuth('login');
+  } catch { renderAuth(); }
 };
 void boot();
