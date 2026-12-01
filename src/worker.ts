@@ -18,7 +18,7 @@ interface Env {
   ASSETS: Fetcher;
 }
 
-type Variables = { userId: string };
+type Variables = { userId: string; credentialId: string | null };
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 const SESSION_COOKIE = 'notifywip_session';
 const DAY = 86_400;
@@ -47,10 +47,11 @@ const auth: MiddlewareHandler<{ Bindings: Env; Variables: Variables }> = async (
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return c.json({ error: 'Passkey authentication required' }, 401);
   const tokenHash = await sha256(token);
-  const session = await c.env.DB.prepare('SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?')
-    .bind(tokenHash, Math.floor(Date.now() / 1000)).first<{ user_id: string }>();
+  const session = await c.env.DB.prepare('SELECT user_id, credential_id FROM sessions WHERE token_hash = ? AND expires_at > ?')
+    .bind(tokenHash, Math.floor(Date.now() / 1000)).first<{ user_id: string; credential_id: string | null }>();
   if (!session) return c.json({ error: 'Session expired' }, 401);
   c.set('userId', session.user_id);
+  c.set('credentialId', session.credential_id);
   await next();
 };
 
@@ -103,8 +104,8 @@ app.post('/api/auth/register/verify', async (c) => {
   }
   const info = result.registrationInfo;
   await c.env.DB.batch([
-    c.env.DB.prepare('INSERT INTO passkeys (credential_id, user_id, public_key, counter, transports, device_type, backed_up) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(info.credential.id, body.userId, bytesToBase64url(info.credential.publicKey), info.credential.counter, JSON.stringify(info.credential.transports ?? []), info.credentialDeviceType, info.credentialBackedUp ? 1 : 0),
+    c.env.DB.prepare('INSERT INTO passkeys (credential_id, user_id, public_key, counter, transports, device_type, backed_up, name) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT display_name FROM users WHERE id = ?))')
+      .bind(info.credential.id, body.userId, bytesToBase64url(info.credential.publicKey), info.credential.counter, JSON.stringify(info.credential.transports ?? []), info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, body.userId),
     c.env.DB.prepare('DELETE FROM auth_challenges WHERE id = ?').bind(challenge.id),
   ]);
   return c.json({ verified: true });
@@ -159,7 +160,7 @@ app.post('/api/auth/login/verify', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE passkeys SET counter = ? WHERE credential_id = ?').bind(result.authenticationInfo.newCounter, passkey.credential_id),
     c.env.DB.prepare('DELETE FROM login_challenges WHERE id = ?').bind(challenge.id),
-    c.env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(sessionToken), passkey.user_id, Math.floor(Date.now() / 1000) + DAY * 7),
+    c.env.DB.prepare('INSERT INTO sessions (token_hash, user_id, credential_id, expires_at) VALUES (?, ?, ?, ?)').bind(await sha256(sessionToken), passkey.user_id, passkey.credential_id, Math.floor(Date.now() / 1000) + DAY * 7),
   ]);
   setCookie(c, SESSION_COOKIE, sessionToken, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: DAY * 7 });
   return c.json({ verified: true });
@@ -180,19 +181,81 @@ app.get('/api/me', auth, async (c) => {
 app.put('/api/key-bundle', auth, async (c) => {
   const body = await c.req.json<{ publicKey: string; wrappedPrivateKey: string }>();
   if (!body.publicKey?.startsWith('MI') || body.wrappedPrivateKey.length > 10000) return c.json({ error: 'Invalid key bundle' }, 400);
-  await c.env.DB.prepare('UPDATE users SET public_encryption_key = ?, wrapped_private_key = ? WHERE id = ? AND public_encryption_key IS NULL')
-    .bind(body.publicKey, body.wrappedPrivateKey, c.get('userId')).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE users SET public_encryption_key = ?, wrapped_private_key = ? WHERE id = ? AND public_encryption_key IS NULL').bind(body.publicKey, body.wrappedPrivateKey, c.get('userId')),
+    c.env.DB.prepare('UPDATE passkeys SET wrapped_private_key = ? WHERE credential_id = ? AND user_id = ?').bind(body.wrappedPrivateKey, c.get('credentialId'), c.get('userId')),
+  ]);
   return c.json({ ok: true });
 });
 
 app.get('/api/key-bundle', auth, async (c) => {
-  const bundle = await c.env.DB.prepare('SELECT wrapped_private_key FROM users WHERE id = ?').bind(c.get('userId')).first<{ wrapped_private_key: string }>();
+  const bundle = await c.env.DB.prepare('SELECT COALESCE(passkeys.wrapped_private_key, users.wrapped_private_key) AS wrapped_private_key FROM users LEFT JOIN passkeys ON passkeys.credential_id = ? WHERE users.id = ?')
+    .bind(c.get('credentialId'), c.get('userId')).first<{ wrapped_private_key: string }>();
   return c.json(bundle);
+});
+
+app.get('/api/passkeys', auth, async (c) => {
+  const rows = await c.env.DB.prepare('SELECT credential_id AS id, name, created_at, credential_id = ? AS current FROM passkeys WHERE user_id = ? ORDER BY created_at DESC')
+    .bind(c.get('credentialId'), c.get('userId')).all();
+  return c.json(rows.results);
+});
+
+app.post('/api/passkey-invitations', auth, async (c) => {
+  const { encryptedPrivateKey } = await c.req.json<{ encryptedPrivateKey: string }>();
+  if (!encryptedPrivateKey || encryptedPrivateKey.length > 15000) return c.json({ error: 'Invalid encrypted key' }, 400);
+  const token = randomBase64url(32);
+  await c.env.DB.prepare('INSERT INTO passkey_invitations (id, token_hash, user_id, encrypted_private_key, expires_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(crypto.randomUUID(), await sha256(token), c.get('userId'), encryptedPrivateKey, Math.floor(Date.now() / 1000) + 900).run();
+  return c.json({ token, expiresIn: 900 });
+});
+
+app.post('/api/passkey-invitations/options', async (c) => {
+  const { token, name } = await c.req.json<{ token: string; name: string }>();
+  const invitation = await c.env.DB.prepare('SELECT id, user_id FROM passkey_invitations WHERE token_hash = ? AND expires_at > ? AND used_at IS NULL')
+    .bind(await sha256(token), Math.floor(Date.now() / 1000)).first<{ id: string; user_id: string }>();
+  if (!invitation) return c.json({ error: 'Invitation is invalid or expired' }, 410);
+  const { rpID } = relyingParty(c.req.url);
+  const options = await generateRegistrationOptions({ rpName: 'NotifyWIP', rpID, userName: name, userDisplayName: name, userID: new TextEncoder().encode(invitation.user_id), attestationType: 'none', authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, supportedAlgorithmIDs: [-7, -257], extensions: { prf: { eval: { first: PRF_SALT } } } as unknown as AuthenticationExtensionsClientInputs });
+  await c.env.DB.prepare('UPDATE passkey_invitations SET challenge = ? WHERE id = ?').bind(options.challenge, invitation.id).run();
+  return c.json({ options });
+});
+
+app.post('/api/passkey-invitations/verify', async (c) => {
+  const body = await c.req.json<{ token: string; name: string; response: Parameters<typeof verifyRegistrationResponse>[0]['response'] }>();
+  const invitation = await c.env.DB.prepare('SELECT id, user_id, encrypted_private_key, challenge FROM passkey_invitations WHERE token_hash = ? AND expires_at > ? AND used_at IS NULL')
+    .bind(await sha256(body.token), Math.floor(Date.now() / 1000)).first<{ id: string; user_id: string; encrypted_private_key: string; challenge: string }>();
+  if (!invitation?.challenge) return c.json({ error: 'Invitation is invalid or expired' }, 410);
+  const { rpID, origin } = relyingParty(c.req.url);
+  const result = await verifyRegistrationResponse({ response: body.response, expectedChallenge: invitation.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
+  if (!result.verified || !result.registrationInfo) return c.json({ error: 'Passkey verification failed' }, 400);
+  const info = result.registrationInfo;
+  await c.env.DB.prepare('INSERT INTO passkeys (credential_id, user_id, public_key, counter, transports, device_type, backed_up, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(info.credential.id, invitation.user_id, bytesToBase64url(info.credential.publicKey), info.credential.counter, JSON.stringify(info.credential.transports ?? []), info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, body.name).run();
+  return c.json({ credentialId: info.credential.id, encryptedPrivateKey: invitation.encrypted_private_key });
+});
+
+app.post('/api/passkey-invitations/complete', async (c) => {
+  const { token, credentialId, wrappedPrivateKey } = await c.req.json<{ token: string; credentialId: string; wrappedPrivateKey: string }>();
+  const invitation = await c.env.DB.prepare('SELECT id, user_id FROM passkey_invitations WHERE token_hash = ? AND expires_at > ? AND used_at IS NULL')
+    .bind(await sha256(token), Math.floor(Date.now() / 1000)).first<{ id: string; user_id: string }>();
+  if (!invitation) return c.json({ error: 'Invitation is invalid or expired' }, 410);
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE passkeys SET wrapped_private_key = ? WHERE credential_id = ? AND user_id = ?').bind(wrappedPrivateKey, credentialId, invitation.user_id),
+    c.env.DB.prepare('UPDATE passkey_invitations SET used_at = CURRENT_TIMESTAMP, credential_id = ? WHERE id = ?').bind(credentialId, invitation.id),
+  ]);
+  return c.json({ ok: true });
 });
 
 app.get('/api/statuses', auth, async (c) => {
   const rows = await c.env.DB.prepare('SELECT id, ciphertext, created_at FROM status_updates WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(c.get('userId')).all();
   return c.json(rows.results);
+});
+
+app.delete('/api/statuses/:id', auth, async (c) => {
+  const result = await c.env.DB.prepare('DELETE FROM status_updates WHERE id = ? AND user_id = ?')
+    .bind(c.req.param('id'), c.get('userId')).run();
+  if (!result.meta.changes) return c.json({ error: 'Status report not found' }, 404);
+  return c.json({ ok: true });
 });
 
 app.post('/api/tokens', auth, async (c) => {

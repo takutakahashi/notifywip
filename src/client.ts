@@ -91,7 +91,7 @@ const wrapPrivateKey = async (key: CryptoKey, wrappingKey: CryptoKey): Promise<s
 const unwrapPrivateKey = async (bundle: string, wrappingKey: CryptoKey): Promise<CryptoKey> => {
   const parsed = JSON.parse(bundle) as { iv: string; ciphertext: string };
   const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64urlToBytes(parsed.iv) }, wrappingKey, base64urlToBytes(parsed.ciphertext));
-  return crypto.subtle.importKey('pkcs8', raw, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+  return crypto.subtle.importKey('pkcs8', raw, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
 };
 
 const login = async (): Promise<void> => {
@@ -121,7 +121,7 @@ const login = async (): Promise<void> => {
   } else {
     const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
     const privateKeyData = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
-    privateKey = await crypto.subtle.importKey('pkcs8', privateKeyData, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+    privateKey = await crypto.subtle.importKey('pkcs8', privateKeyData, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
     const publicKey = bytesToBase64url(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)));
     await request('/api/key-bundle', { method: 'PUT', body: JSON.stringify({ publicKey, wrappedPrivateKey: await wrapPrivateKey(pair.privateKey, wrappingKey) }) });
   }
@@ -174,9 +174,9 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
   };
 };
 
-const shell = (page: 'statuses' | 'tokens', body: string) => `<div class="shell"><aside class="sidebar">${wordmark()}<nav class="nav"><button class="${page === 'statuses' ? 'active' : ''}" data-page="statuses">稼働状況</button><button class="${page === 'tokens' ? 'active' : ''}" data-page="tokens">MCP接続</button></nav><div class="account"><strong>${escapeHtml(currentUser?.display_name ?? '')}</strong><span>Passkeyで保護</span></div></aside><main class="content">${body}</main></div>`;
+const shell = (page: 'statuses' | 'tokens' | 'passkeys', body: string) => `<div class="shell"><aside class="sidebar">${wordmark()}<nav class="nav"><button class="${page === 'statuses' ? 'active' : ''}" data-page="statuses">稼働状況</button><button class="${page === 'tokens' ? 'active' : ''}" data-page="tokens">MCP接続</button><button class="${page === 'passkeys' ? 'active' : ''}" data-page="passkeys">Passkey</button></nav><div class="account"><strong>${escapeHtml(currentUser?.display_name ?? '')}</strong><span>Passkeyで保護</span></div></aside><main class="content">${body}</main></div>`;
 
-const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : renderDashboard());
+const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : button.dataset.page === 'passkeys' ? renderPasskeys() : renderDashboard());
 
 const renderDashboard = async () => {
   const rows = await request<Array<{ id: string; ciphertext: string; created_at: string }>>('/api/statuses');
@@ -187,10 +187,39 @@ const renderDashboard = async () => {
     const history = payload.tasks.length > 1
       ? `<details class="task-history"><summary>履歴 ${payload.tasks.length}件</summary><div class="timeline">${payload.tasks.map(taskRow).join('')}</div></details>`
       : '';
-    return `<article class="status-card" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスク更新はまだありません</p>'}${history}</article>`;
+    return `<article class="status-card" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><div class="status-actions"><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span><button class="status-delete" type="button" data-delete-status="${id}" aria-label="${escapeHtml(payload.title)}を削除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg></button></div></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスク更新はまだありません</p>'}${history}</article>`;
   }).join('');
-  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}`;
+  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}<dialog class="confirm-dialog" id="delete-dialog"><form method="dialog"><h2>この報告を削除しますか</h2><p><strong id="delete-title"></strong>を削除すると元に戻せません</p><div class="dialog-error" id="delete-error" role="alert"></div><div class="dialog-actions"><button class="secondary" value="cancel">キャンセル</button><button class="danger" id="confirm-delete" type="button">削除</button></div></form></dialog>`;
   app.innerHTML = shell('statuses', body); bindNavigation();
+  const deleteDialog = document.querySelector<HTMLDialogElement>('#delete-dialog')!;
+  const deleteTitle = document.querySelector<HTMLElement>('#delete-title')!;
+  const deleteError = document.querySelector<HTMLElement>('#delete-error')!;
+  const confirmDelete = document.querySelector<HTMLButtonElement>('#confirm-delete')!;
+  let pendingDelete: { id: string; title: string } | null = null;
+  document.querySelectorAll<HTMLButtonElement>('[data-delete-status]').forEach((button) => {
+    button.onclick = () => {
+      const report = decrypted.find(({ id }) => id === button.dataset.deleteStatus);
+      if (!report) return;
+      pendingDelete = { id: report.id, title: report.payload.title };
+      deleteTitle.textContent = report.payload.title;
+      deleteError.textContent = '';
+      deleteDialog.showModal();
+    };
+  });
+  deleteDialog.addEventListener('close', () => { pendingDelete = null; });
+  confirmDelete.onclick = async () => {
+    if (!pendingDelete) return;
+    confirmDelete.disabled = true;
+    deleteError.textContent = '';
+    try {
+      await request(`/api/statuses/${encodeURIComponent(pendingDelete.id)}`, { method: 'DELETE' });
+      deleteDialog.close();
+      await renderDashboard();
+    } catch (cause) {
+      deleteError.textContent = cause instanceof Error ? cause.message : '削除できませんでした';
+      confirmDelete.disabled = false;
+    }
+  };
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
     if (currentUser) await removeStoredPrivateKey(currentUser.id);
     await request('/api/auth/logout', { method: 'POST' });
@@ -205,10 +234,58 @@ const renderTokens = async () => {
   document.querySelector<HTMLFormElement>('#token-form')!.onsubmit = async (event) => { event.preventDefault(); const name = String(new FormData(event.currentTarget as HTMLFormElement).get('name')); const result = await request<{ token: string }>('/api/tokens', { method: 'POST', body: JSON.stringify({ name }) }); document.querySelector('#token-result')!.innerHTML = `<div class="token-result"><strong>保存してください</strong><br>${result.token}<br><br>MCP URL: ${location.origin}/mcp</div>`; };
 };
 
+const renderPasskeys = async () => {
+  const passkeys = await request<Array<{ id: string; name: string; created_at: string; current: number }>>('/api/passkeys');
+  const items = passkeys.map((passkey) => `<div class="token-item"><span><strong>${escapeHtml(passkey.name || 'Passkey')}</strong><small>${formatTime(passkey.created_at)}${passkey.current ? ' · この端末で使用中' : ''}</small></span></div>`).join('');
+  const body = `<header class="page-head"><div><h1>Passkey</h1><p>同じ暗号化データを開けるPasskeyを管理します</p></div></header><section class="panel"><h2>登録済みPasskey</h2><div class="token-list">${items}</div><button class="secondary" id="create-invite">招待URLを作成</button><div id="invite-result"></div></section>`;
+  app.innerHTML = shell('passkeys', body); bindNavigation();
+  document.querySelector<HTMLButtonElement>('#create-invite')!.onclick = async () => {
+    if (!privateKey) return;
+    try {
+      const rawPrivateKey = await crypto.subtle.exportKey('pkcs8', privateKey);
+      const secret = crypto.getRandomValues(new Uint8Array(32));
+      const inviteKey = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt']);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, inviteKey, rawPrivateKey);
+      const encryptedPrivateKey = JSON.stringify({ iv: bytesToBase64url(iv), ciphertext: bytesToBase64url(new Uint8Array(ciphertext)) });
+      const invitation = await request<{ token: string }>('/api/passkey-invitations', { method: 'POST', body: JSON.stringify({ encryptedPrivateKey }) });
+      const url = `${location.origin}/#invite=${invitation.token}.${bytesToBase64url(secret)}`;
+      document.querySelector('#invite-result')!.innerHTML = `<div class="token-result"><strong>15分間・1回だけ有効</strong><br>${escapeHtml(url)}</div>`;
+    } catch {
+      document.querySelector('#invite-result')!.innerHTML = '<div class="error">鍵の移行にはPasskeyでの再ログインが必要です。一度ログアウトしてログインし直してください。</div>';
+    }
+  };
+};
+
+const renderInvitation = (token: string, secret: string, error = '') => {
+  app.innerHTML = `<main class="auth-side invite-page"><div class="auth-card">${wordmark()}<h2>Passkeyを追加</h2><p>このPasskeyでも同じ稼働状況を復号できるようにします</p><form id="invite-form"><div class="field"><label for="passkey-name">Passkey名</label><input id="passkey-name" name="name" required maxlength="80" placeholder="例: 仕事用Mac" /></div><button class="primary">Passkeyを登録</button></form>${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<div class="privacy-note">招待URLは15分間・1回だけ有効です</div></div></main>`;
+  document.querySelector<HTMLFormElement>('#invite-form')!.onsubmit = async (event) => {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget as HTMLFormElement).get('name'));
+    try {
+      const { options } = await request<{ options: Record<string, unknown> }>('/api/passkey-invitations/options', { method: 'POST', body: JSON.stringify({ token, name }) });
+      const credential = await navigator.credentials.create({ publicKey: publicKeyOptions(options, 'create') as PublicKeyCredentialCreationOptions }) as PublicKeyCredential;
+      const prf = (credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { results?: { first?: unknown } } }).prf?.results?.first;
+      if (!prf) throw new Error('このPasskeyはPRF暗号化に対応していません');
+      const verified = await request<{ credentialId: string; encryptedPrivateKey: string }>('/api/passkey-invitations/verify', { method: 'POST', body: JSON.stringify({ token, name, response: serializeCredential(credential) }) });
+      const packageData = JSON.parse(verified.encryptedPrivateKey) as { iv: string; ciphertext: string };
+      const inviteKey = await crypto.subtle.importKey('raw', base64urlToBytes(secret), 'AES-GCM', false, ['decrypt']);
+      const pkcs8 = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64urlToBytes(packageData.iv) }, inviteKey, base64urlToBytes(packageData.ciphertext));
+      const transferredKey = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
+      const wrappedPrivateKey = await wrapPrivateKey(transferredKey, await deriveWrappingKey(prf));
+      await request('/api/passkey-invitations/complete', { method: 'POST', body: JSON.stringify({ token, credentialId: verified.credentialId, wrappedPrivateKey }) });
+      history.replaceState(null, '', '/');
+      await login(); await renderDashboard();
+    } catch (cause) { renderInvitation(token, secret, cause instanceof Error ? cause.message : '登録できませんでした'); }
+  };
+};
+
 const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]!);
 
 const boot = async () => {
   app.innerHTML = '<div class="loading">暗号化された状況を確認しています</div>';
+  const invite = location.hash.match(/^#invite=([^.]+)\.(.+)$/);
+  if (invite) { renderInvitation(invite[1]!, invite[2]!); return; }
   try {
     currentUser = await request<CurrentUser>('/api/me');
     privateKey = await storedPrivateKey(currentUser.id);
