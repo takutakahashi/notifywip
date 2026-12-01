@@ -65,6 +65,7 @@ npm run lint
 ```
 
 Streamable HTTP の `initialize`、`tools/list`、`tools/call` に対応しています。
+`initialize` が返す `Mcp-Session-Id` ごとに `start_agent` は一度だけエージェントを作成し、同じセッションで再度呼ばれた場合は最初の `agent_id` を返します。
 
 ## デプロイ
 
