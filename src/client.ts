@@ -97,20 +97,28 @@ const renderAuth = (mode: 'login' | 'register' = 'login', error = '') => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const username = String(form.get('username'));
+    let pendingRegistrationUserId: string | null = null;
     try {
       if (!window.PublicKeyCredential) throw new Error('This browser does not support Passkeys');
       if (mode === 'register') {
         const displayName = String(form.get('displayName'));
         const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/register/options', { method: 'POST', body: JSON.stringify({ username, displayName }) });
+        pendingRegistrationUserId = userId;
         const credential = await navigator.credentials.create({ publicKey: publicKeyOptions(options, 'create') as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
         if (!credential) throw new Error('Passkey registration was cancelled');
         const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { enabled?: boolean } };
-        if (!extensions.prf?.enabled) throw new Error('This Passkey provider does not support PRF decryption. Try a device-bound Passkey such as Chrome with Windows Hello, Touch ID, or Android screen lock.');
+        if (!extensions.prf?.enabled) throw new Error('The selected Passkey provider did not enable PRF. Chrome is the browser, not the provider: choose “Save another way” and use Google Password Manager, Touch ID, Windows Hello on a supported system, or a PRF-capable security key.');
         await request('/api/auth/register/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
+        pendingRegistrationUserId = null;
       }
       await login(username);
       await renderDashboard();
-    } catch (cause) { renderAuth(mode, cause instanceof Error ? cause.message : 'Authentication failed'); }
+    } catch (cause) {
+      if (pendingRegistrationUserId) {
+        await fetch('/api/auth/register/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: pendingRegistrationUserId }) }).catch(() => undefined);
+      }
+      renderAuth(mode, cause instanceof Error ? cause.message : 'Authentication failed');
+    }
   };
 };
 
