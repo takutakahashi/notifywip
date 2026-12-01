@@ -1,5 +1,5 @@
 import './style.css';
-import { base64urlToBytes, bytesToBase64url } from './crypto';
+import { base64urlToBytes, bytesToBase64url, normalizeBufferSource } from './crypto';
 import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -36,8 +36,8 @@ const serializeCredential = (credential: PublicKeyCredential) => {
   return { ...base, response: { clientDataJSON: bytesToBase64url(new Uint8Array(assertion.clientDataJSON)), authenticatorData: bytesToBase64url(new Uint8Array(assertion.authenticatorData)), signature: bytesToBase64url(new Uint8Array(assertion.signature)), userHandle: assertion.userHandle ? bytesToBase64url(new Uint8Array(assertion.userHandle)) : undefined } };
 };
 
-const deriveWrappingKey = async (prfOutput: ArrayBuffer): Promise<CryptoKey> => {
-  const material = await crypto.subtle.importKey('raw', prfOutput, 'HKDF', false, ['deriveKey']);
+const deriveWrappingKey = async (prfOutput: unknown): Promise<CryptoKey> => {
+  const material = await crypto.subtle.importKey('raw', normalizeBufferSource(prfOutput), 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new TextEncoder().encode('notifywip private key v1') }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 };
 
@@ -58,7 +58,7 @@ const login = async (username: string): Promise<void> => {
   const { userId, options } = await request<{ userId: string; options: Record<string, unknown> }>('/api/auth/login/options', { method: 'POST', body: JSON.stringify({ username }) });
   const credential = await navigator.credentials.get({ publicKey: publicKeyOptions(options, 'get') as PublicKeyCredentialRequestOptions }) as PublicKeyCredential | null;
   if (!credential) throw new Error('Passkey authentication was cancelled');
-  const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { results?: { first?: ArrayBuffer } } };
+  const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { results?: { first?: unknown } } };
   const prf = extensions.prf?.results?.first;
   if (!prf) throw new Error('This passkey or browser does not support secure PRF key derivation');
   await request('/api/auth/login/verify', { method: 'POST', body: JSON.stringify({ userId, response: serializeCredential(credential) }) });
