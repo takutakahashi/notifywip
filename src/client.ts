@@ -187,10 +187,39 @@ const renderDashboard = async () => {
     const history = payload.tasks.length > 1
       ? `<details class="task-history"><summary>履歴 ${payload.tasks.length}件</summary><div class="timeline">${payload.tasks.map(taskRow).join('')}</div></details>`
       : '';
-    return `<article class="status-card" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスク更新はまだありません</p>'}${history}</article>`;
+    return `<article class="status-card" data-id="${id}"><header class="status-top"><div class="status-heading">${signal(payload.status)}<div><h2>${escapeHtml(payload.title)}</h2><time>${formatTime(created_at)}</time></div></div><div class="status-actions"><span class="status-label" data-status="${payload.status}">${label[payload.status]}</span><button class="status-delete" type="button" data-delete-status="${id}" aria-label="${escapeHtml(payload.title)}を削除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg></button></div></header>${latestTask ? `<div class="latest-task">${taskRow(latestTask)}</div>` : '<p class="no-tasks">タスク更新はまだありません</p>'}${history}</article>`;
   }).join('');
-  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}`;
+  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${decrypted.length ? `<span class="status-count">${decrypted.length}件</span>` : ''}</div><p>AIから届いた報告を、新しい順に表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${cards ? `<section class="status-list">${cards}</section>` : `<section class="empty"> <div><div>${signal()}</div><h2>まだ報告はありません</h2><p>MCP接続を作成し、AIから最初の稼働状況を送信するとここに表示されます</p></div></section>`}<dialog class="confirm-dialog" id="delete-dialog"><form method="dialog"><h2>この報告を削除しますか</h2><p><strong id="delete-title"></strong>を削除すると元に戻せません</p><div class="dialog-error" id="delete-error" role="alert"></div><div class="dialog-actions"><button class="secondary" value="cancel">キャンセル</button><button class="danger" id="confirm-delete" type="button">削除</button></div></form></dialog>`;
   app.innerHTML = shell('statuses', body); bindNavigation();
+  const deleteDialog = document.querySelector<HTMLDialogElement>('#delete-dialog')!;
+  const deleteTitle = document.querySelector<HTMLElement>('#delete-title')!;
+  const deleteError = document.querySelector<HTMLElement>('#delete-error')!;
+  const confirmDelete = document.querySelector<HTMLButtonElement>('#confirm-delete')!;
+  let pendingDelete: { id: string; title: string } | null = null;
+  document.querySelectorAll<HTMLButtonElement>('[data-delete-status]').forEach((button) => {
+    button.onclick = () => {
+      const report = decrypted.find(({ id }) => id === button.dataset.deleteStatus);
+      if (!report) return;
+      pendingDelete = { id: report.id, title: report.payload.title };
+      deleteTitle.textContent = report.payload.title;
+      deleteError.textContent = '';
+      deleteDialog.showModal();
+    };
+  });
+  deleteDialog.addEventListener('close', () => { pendingDelete = null; });
+  confirmDelete.onclick = async () => {
+    if (!pendingDelete) return;
+    confirmDelete.disabled = true;
+    deleteError.textContent = '';
+    try {
+      await request(`/api/statuses/${encodeURIComponent(pendingDelete.id)}`, { method: 'DELETE' });
+      deleteDialog.close();
+      await renderDashboard();
+    } catch (cause) {
+      deleteError.textContent = cause instanceof Error ? cause.message : '削除できませんでした';
+      confirmDelete.disabled = false;
+    }
+  };
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
     if (currentUser) await removeStoredPrivateKey(currentUser.id);
     await request('/api/auth/logout', { method: 'POST' });

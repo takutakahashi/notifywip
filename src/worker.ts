@@ -251,6 +251,13 @@ app.get('/api/statuses', auth, async (c) => {
   return c.json(rows.results);
 });
 
+app.delete('/api/statuses/:id', auth, async (c) => {
+  const result = await c.env.DB.prepare('DELETE FROM status_updates WHERE id = ? AND user_id = ?')
+    .bind(c.req.param('id'), c.get('userId')).run();
+  if (!result.meta.changes) return c.json({ error: 'Status report not found' }, 404);
+  return c.json({ ok: true });
+});
+
 app.post('/api/tokens', auth, async (c) => {
   const { name } = await c.req.json<{ name: string }>();
   if (!name || name.length > 60) return c.json({ error: 'Token name is required' }, 400);
