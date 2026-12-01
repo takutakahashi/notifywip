@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "notifywip",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp"]
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "notifywip",
+    "database_id": "63b2ac65-082b-40b0-88d1-7ae43fd59149",
+    "migrations_dir": "migrations"
+  }]
+}
