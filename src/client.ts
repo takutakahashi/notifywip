@@ -6,10 +6,14 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 let privateKey: CryptoKey | null = null;
 let currentUser: { username: string; display_name: string; ready: number } | null = null;
 
+class ApiError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
+
 const request = async <T>(url: string, init?: RequestInit): Promise<T> => {
   const response = await fetch(url, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
-  const data = await response.json() as T & { error?: string };
-  if (!response.ok) throw new Error(data.error ?? 'Request failed');
+  const data = await response.json() as T & { error?: string; code?: string };
+  if (!response.ok) throw new ApiError(data.error ?? 'Request failed', data.code);
   return data;
 };
 
@@ -30,7 +34,8 @@ const publicKeyOptions = (options: Record<string, unknown>, mode: 'create' | 'ge
 
 const serializeCredential = (credential: PublicKeyCredential) => {
   const response = credential.response;
-  const base = { id: credential.id, rawId: bytesToBase64url(new Uint8Array(credential.rawId)), type: credential.type, clientExtensionResults: credential.getClientExtensionResults() };
+  const rawId = bytesToBase64url(new Uint8Array(credential.rawId));
+  const base = { id: rawId, rawId, type: credential.type, clientExtensionResults: credential.getClientExtensionResults() };
   if (response instanceof AuthenticatorAttestationResponse) return { ...base, response: { clientDataJSON: bytesToBase64url(new Uint8Array(response.clientDataJSON)), attestationObject: bytesToBase64url(new Uint8Array(response.attestationObject)), transports: response.getTransports() } };
   const assertion = response as AuthenticatorAssertionResponse;
   return { ...base, response: { clientDataJSON: bytesToBase64url(new Uint8Array(assertion.clientDataJSON)), authenticatorData: bytesToBase64url(new Uint8Array(assertion.authenticatorData)), signature: bytesToBase64url(new Uint8Array(assertion.signature)), userHandle: assertion.userHandle ? bytesToBase64url(new Uint8Array(assertion.userHandle)) : undefined } };
@@ -61,7 +66,18 @@ const login = async (): Promise<void> => {
   const extensions = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { prf?: { results?: { first?: unknown } } };
   const prf = extensions.prf?.results?.first;
   if (!prf) throw new Error('This passkey or browser does not support secure PRF key derivation');
-  await request('/api/auth/login/verify', { method: 'POST', body: JSON.stringify({ authId, response: serializeCredential(credential) }) });
+  const serializedCredential = serializeCredential(credential);
+  try {
+    await request('/api/auth/login/verify', { method: 'POST', body: JSON.stringify({ authId, response: serializedCredential }) });
+  } catch (cause) {
+    const passkeySignals = PublicKeyCredential as typeof PublicKeyCredential & {
+      signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>;
+    };
+    if (cause instanceof ApiError && cause.code === 'credential_not_found' && passkeySignals.signalUnknownCredential) {
+      await passkeySignals.signalUnknownCredential({ rpId: location.hostname, credentialId: serializedCredential.id }).catch(() => undefined);
+    }
+    throw cause;
+  }
   const wrappingKey = await deriveWrappingKey(prf);
   const me = await request<{ username: string; display_name: string; ready: number }>('/api/me');
   if (me.ready) {
