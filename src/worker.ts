@@ -247,13 +247,28 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 });
 
 app.get('/api/statuses', auth, async (c) => {
-  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
+  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
   return c.json(rows.results);
 });
 
-app.post('/api/agents/archive-stale', auth, async (c) => {
-  await c.env.DB.prepare("UPDATE agents SET archived_at = CURRENT_TIMESTAMP WHERE user_id = ? AND last_seen_at <= datetime('now', '-5 minutes') AND (archived_at IS NULL OR last_seen_at > archived_at)")
-    .bind(c.get('userId')).run();
+const archiveCandidatesSchema = z.object({ agentIds: z.array(z.string().uuid()).max(200) });
+
+app.post('/api/agents/archive-stale', auth, zValidator('json', archiveCandidatesSchema), async (c) => {
+  const { agentIds } = c.req.valid('json');
+  if (!agentIds.length) return c.json({ archivedAgentIds: [] });
+  const placeholders = agentIds.map(() => '?').join(', ');
+  const archived = await c.env.DB.prepare(`UPDATE agents SET archived_at = CURRENT_TIMESTAMP WHERE user_id = ? AND id IN (${placeholders}) AND last_seen_at <= datetime('now', '-5 minutes') AND (archived_at IS NULL OR last_seen_at > archived_at) RETURNING id`)
+    .bind(c.get('userId'), ...agentIds).all<{ id: string }>();
+  return c.json({ archivedAgentIds: archived.results.map((agent) => agent.id) });
+});
+
+const readStatusesSchema = z.object({ statusIds: z.array(z.string().uuid()).min(1).max(200) });
+
+app.patch('/api/statuses/read', auth, zValidator('json', readStatusesSchema), async (c) => {
+  const { statusIds } = c.req.valid('json');
+  const placeholders = statusIds.map(() => '?').join(', ');
+  await c.env.DB.prepare(`UPDATE status_updates SET read_at = unixepoch() WHERE user_id = ? AND id IN (${placeholders}) AND read_at IS NULL`)
+    .bind(c.get('userId'), ...statusIds).run();
   return c.json({ ok: true });
 });
 
