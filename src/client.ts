@@ -179,16 +179,21 @@ const shell = (page: 'statuses' | 'tokens' | 'passkeys', body: string) => `<div 
 
 const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : button.dataset.page === 'passkeys' ? renderPasskeys() : renderDashboard());
 
-let archivePoll: number | undefined;
-const stopArchivePolling = () => {
-  if (archivePoll !== undefined) window.clearInterval(archivePoll);
-  archivePoll = undefined;
+let notificationPoll: number | undefined;
+let activePage: 'statuses' | 'tokens' | 'passkeys' = 'statuses';
+let dashboardRenderId = 0;
+const stopNotificationPolling = () => {
+  if (notificationPoll !== undefined) window.clearInterval(notificationPoll);
+  notificationPoll = undefined;
 };
 
 const renderDashboard = async () => {
+  activePage = 'statuses';
+  const renderId = ++dashboardRenderId;
   await request('/api/agents/archive-stale', { method: 'POST' });
   const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
+  if (activePage !== 'statuses' || renderId !== dashboardRenderId) return;
   const grouped = new Map<string, typeof decrypted>();
   decrypted.forEach((item) => grouped.set(item.agent_id, [...(grouped.get(item.agent_id) ?? []), item]));
   const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
@@ -202,9 +207,11 @@ const renderDashboard = async () => {
   const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
   document.querySelectorAll<HTMLButtonElement>('[data-archive-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); event.stopPropagation(); await request(`/api/agents/${button.dataset.archiveAgent}/archive`, { method: 'PATCH' }); await renderDashboard(); });
-  if (archivePoll === undefined) archivePoll = window.setInterval(() => { void renderDashboard(); }, 60_000);
+  if (notificationPoll === undefined) notificationPoll = window.setInterval(() => {
+    if (activePage === 'statuses') void renderDashboard().catch(console.error);
+  }, 60_000);
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
-    stopArchivePolling();
+    stopNotificationPolling();
     if (currentUser) await removeStoredPrivateKey(currentUser.id);
     await request('/api/auth/logout', { method: 'POST' });
     privateKey = null; currentUser = null; renderAuth();
@@ -212,7 +219,9 @@ const renderDashboard = async () => {
 };
 
 const renderTokens = async () => {
-  stopArchivePolling();
+  activePage = 'tokens';
+  dashboardRenderId++;
+  stopNotificationPolling();
   const tokens = await request<Array<{ id: string; name: string; prefix: string; last_used_at: string | null; created_at: string }>>('/api/tokens');
   const body = `<header class="page-head"><div><h1>MCP接続</h1><p>AIが暗号化された報告を送るための接続情報</p></div></header><section class="panel"><h2>APIトークンを作成</h2><p>トークンは作成時に一度だけ表示されます。MCPクライアントのAuthorization Bearerとして設定してください。</p><form id="token-form" class="token-row"><input name="name" placeholder="例: coding-agent" aria-label="トークン名" required maxlength="60" /><button class="secondary">作成</button></form><div id="token-result"></div><div class="token-list">${tokens.map((token) => `<div class="token-item"><span>${escapeHtml(token.name)}</span><code>${token.prefix}…</code></div>`).join('')}</div></section>`;
   app.innerHTML = shell('tokens', body); bindNavigation();
@@ -220,7 +229,9 @@ const renderTokens = async () => {
 };
 
 const renderPasskeys = async () => {
-  stopArchivePolling();
+  activePage = 'passkeys';
+  dashboardRenderId++;
+  stopNotificationPolling();
   const passkeys = await request<Array<{ id: string; name: string; created_at: string; current: number }>>('/api/passkeys');
   const items = passkeys.map((passkey) => `<div class="token-item"><span><strong>${escapeHtml(passkey.name || 'Passkey')}</strong><small>${formatTime(passkey.created_at)}${passkey.current ? ' · この端末で使用中' : ''}</small></span></div>`).join('');
   const body = `<header class="page-head"><div><h1>Passkey</h1><p>同じ暗号化データを開けるPasskeyを管理します</p></div></header><section class="panel"><h2>登録済みPasskey</h2><div class="token-list">${items}</div><button class="secondary" id="create-invite">招待URLを作成</button><div id="invite-result"></div></section>`;
