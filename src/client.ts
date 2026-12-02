@@ -1,5 +1,6 @@
 import './style.css';
 import { base64urlToBytes, bytesToBase64url, normalizeBufferSource } from './crypto';
+import { shouldAutoArchive } from './archive-policy';
 import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -190,23 +191,39 @@ const stopNotificationPolling = () => {
 const renderDashboard = async () => {
   activePage = 'statuses';
   const renderId = ++dashboardRenderId;
-  await request('/api/agents/archive-stale', { method: 'POST' });
-  const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string }>>('/api/statuses');
+  const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string; read_at: number | null }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
   if (activePage !== 'statuses' || renderId !== dashboardRenderId) return;
   const grouped = new Map<string, typeof decrypted>();
   decrypted.forEach((item) => grouped.set(item.agent_id, [...(grouped.get(item.agent_id) ?? []), item]));
+  const archiveCandidates = [...grouped.entries()]
+    .filter(([, reports]) => shouldAutoArchive(reports))
+    .map(([agentId]) => agentId);
+  const { archivedAgentIds } = await request<{ archivedAgentIds: string[] }>('/api/agents/archive-stale', { method: 'POST', body: JSON.stringify({ agentIds: archiveCandidates }) });
+  if (activePage !== 'statuses' || renderId !== dashboardRenderId) return;
+  if (archivedAgentIds.length) {
+    archivedAgentIds.forEach((agentId) => grouped.delete(agentId));
+  }
   const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
     const latest = reports[0]!;
+    const hasUnreadNeedAction = reports.some((report) => report.read_at === null && report.payload.status === 'need_action');
     const details = reports.map((item) => {
       const distinctTitle = item.payload.title.trim() !== item.agent_name.trim();
       return `<article class="agent-event"><header>${distinctTitle ? `<strong>${escapeHtml(item.payload.title)}</strong>` : ''}<time>${formatTime(item.created_at)}</time></header><div class="agent-event-tasks">${item.payload.tasks.map((task) => `<p>${escapeHtml(task.comment)}</p>`).join('')}</div></article>`;
     }).join('');
-    return `<details class="agent-row"><summary><span class="agent-main">${signal(latest.payload.status)}<span><strong>${escapeHtml(latest.agent_name)}</strong><small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions"><button class="archive-button" data-archive-agent="${agentId}" aria-label="${escapeHtml(latest.agent_name)}をアーカイブ" title="アーカイブ">${archiveIcon}</button></span></summary><div class="agent-timeline">${details}</div></details>`;
+    return `<details class="agent-row${hasUnreadNeedAction ? ' is-unread' : ''}" data-agent-id="${agentId}"><summary><span class="agent-main">${signal(latest.payload.status)}<span><strong>${escapeHtml(latest.agent_name)}</strong><small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions"><button class="archive-button" data-archive-agent="${agentId}" aria-label="${escapeHtml(latest.agent_name)}をアーカイブ" title="アーカイブ">${archiveIcon}</button></span></summary><div class="agent-timeline">${details}</div></details>`;
   }).join('');
   const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
   document.querySelectorAll<HTMLButtonElement>('[data-archive-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); event.stopPropagation(); await request(`/api/agents/${button.dataset.archiveAgent}/archive`, { method: 'PATCH' }); await renderDashboard(); });
+  document.querySelectorAll<HTMLDetailsElement>('[data-agent-id]').forEach((element) => element.ontoggle = async () => {
+    if (!element.open || !element.classList.contains('is-unread')) return;
+    const statusIds = grouped.get(element.dataset.agentId ?? '')?.filter((report) => report.read_at === null).map((report) => report.id) ?? [];
+    if (!statusIds.length) return;
+    await request('/api/statuses/read', { method: 'PATCH', body: JSON.stringify({ statusIds }) });
+    grouped.get(element.dataset.agentId ?? '')?.forEach((report) => { if (statusIds.includes(report.id)) report.read_at = Math.floor(Date.now() / 1000); });
+    element.classList.remove('is-unread');
+  });
   if (notificationPoll === undefined) notificationPoll = window.setInterval(() => {
     if (activePage === 'statuses') void renderDashboard().catch(console.error);
   }, 60_000);
