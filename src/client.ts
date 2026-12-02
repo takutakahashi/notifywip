@@ -130,6 +130,7 @@ const login = async (): Promise<void> => {
 };
 
 const signal = (status: WorkStatus = 'in_progress') => `<span class="signal ${status}" aria-hidden="true"><i></i><i></i><i></i></span>`;
+const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zm6 8h6"/></svg>';
 const label: Record<WorkStatus, string> = { in_progress: '進行中', done: '完了', need_action: '対応が必要' };
 const formatTime = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
 
@@ -178,24 +179,32 @@ const shell = (page: 'statuses' | 'tokens' | 'passkeys', body: string) => `<div 
 
 const bindNavigation = () => document.querySelectorAll<HTMLButtonElement>('[data-page]').forEach((button) => button.onclick = () => button.dataset.page === 'tokens' ? renderTokens() : button.dataset.page === 'passkeys' ? renderPasskeys() : renderDashboard());
 
+let archivePoll: number | undefined;
+const stopArchivePolling = () => {
+  if (archivePoll !== undefined) window.clearInterval(archivePoll);
+  archivePoll = undefined;
+};
+
 const renderDashboard = async () => {
-  const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string; read_at: number | null }>>('/api/statuses');
+  await request('/api/agents/archive-stale', { method: 'POST' });
+  const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
   const grouped = new Map<string, typeof decrypted>();
   decrypted.forEach((item) => grouped.set(item.agent_id, [...(grouped.get(item.agent_id) ?? []), item]));
   const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
-    const latest = reports[0]!; const unread = reports.some((item) => !item.read_at);
+    const latest = reports[0]!;
     const details = reports.map((item) => {
       const distinctTitle = item.payload.title.trim() !== item.agent_name.trim();
       return `<article class="agent-event"><header>${distinctTitle ? `<strong>${escapeHtml(item.payload.title)}</strong>` : ''}<time>${formatTime(item.created_at)}</time></header><div class="agent-event-tasks">${item.payload.tasks.map((task) => `<p>${escapeHtml(task.comment)}</p>`).join('')}</div></article>`;
     }).join('');
-    return `<details class="agent-row ${unread ? 'is-unread' : ''}"><summary><span class="agent-main">${signal(latest.payload.status)}<span><strong>${escapeHtml(latest.agent_name)}</strong><small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions">${unread ? `<button data-read-agent="${agentId}" data-completed="${latest.payload.status === 'done'}">まとめて既読</button>` : '<span>既読</span>'}<button data-delete-agent="${agentId}" data-agent-name="${escapeHtml(latest.agent_name)}">削除</button></span></summary><div class="agent-timeline">${details}</div></details>`;
+    return `<details class="agent-row"><summary><span class="agent-main">${signal(latest.payload.status)}<span><strong>${escapeHtml(latest.agent_name)}</strong><small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions"><button class="archive-button" data-archive-agent="${agentId}" aria-label="${escapeHtml(latest.agent_name)}をアーカイブ" title="アーカイブ">${archiveIcon}</button></span></summary><div class="agent-timeline">${details}</div></details>`;
   }).join('');
   const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><button class="secondary" id="logout">ログアウト</button></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
-  document.querySelectorAll<HTMLButtonElement>('[data-read-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); await request(`/api/agents/${button.dataset.readAgent}/read`, { method: 'PATCH', body: JSON.stringify({ completed: button.dataset.completed === 'true' }) }); await renderDashboard(); });
-  document.querySelectorAll<HTMLButtonElement>('[data-delete-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); if (confirm(`${button.dataset.agentName}と通知履歴を削除しますか`)) { await request(`/api/agents/${button.dataset.deleteAgent}`, { method: 'DELETE' }); await renderDashboard(); } });
+  document.querySelectorAll<HTMLButtonElement>('[data-archive-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); event.stopPropagation(); await request(`/api/agents/${button.dataset.archiveAgent}/archive`, { method: 'PATCH' }); await renderDashboard(); });
+  if (archivePoll === undefined) archivePoll = window.setInterval(() => { void renderDashboard(); }, 60_000);
   document.querySelector<HTMLButtonElement>('#logout')!.onclick = async () => {
+    stopArchivePolling();
     if (currentUser) await removeStoredPrivateKey(currentUser.id);
     await request('/api/auth/logout', { method: 'POST' });
     privateKey = null; currentUser = null; renderAuth();
@@ -203,6 +212,7 @@ const renderDashboard = async () => {
 };
 
 const renderTokens = async () => {
+  stopArchivePolling();
   const tokens = await request<Array<{ id: string; name: string; prefix: string; last_used_at: string | null; created_at: string }>>('/api/tokens');
   const body = `<header class="page-head"><div><h1>MCP接続</h1><p>AIが暗号化された報告を送るための接続情報</p></div></header><section class="panel"><h2>APIトークンを作成</h2><p>トークンは作成時に一度だけ表示されます。MCPクライアントのAuthorization Bearerとして設定してください。</p><form id="token-form" class="token-row"><input name="name" placeholder="例: coding-agent" aria-label="トークン名" required maxlength="60" /><button class="secondary">作成</button></form><div id="token-result"></div><div class="token-list">${tokens.map((token) => `<div class="token-item"><span>${escapeHtml(token.name)}</span><code>${token.prefix}…</code></div>`).join('')}</div></section>`;
   app.innerHTML = shell('tokens', body); bindNavigation();
@@ -210,6 +220,7 @@ const renderTokens = async () => {
 };
 
 const renderPasskeys = async () => {
+  stopArchivePolling();
   const passkeys = await request<Array<{ id: string; name: string; created_at: string; current: number }>>('/api/passkeys');
   const items = passkeys.map((passkey) => `<div class="token-item"><span><strong>${escapeHtml(passkey.name || 'Passkey')}</strong><small>${formatTime(passkey.created_at)}${passkey.current ? ' · この端末で使用中' : ''}</small></span></div>`).join('');
   const body = `<header class="page-head"><div><h1>Passkey</h1><p>同じ暗号化データを開けるPasskeyを管理します</p></div></header><section class="panel"><h2>登録済みPasskey</h2><div class="token-list">${items}</div><button class="secondary" id="create-invite">招待URLを作成</button><div id="invite-result"></div></section>`;

@@ -247,42 +247,20 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 });
 
 app.get('/api/statuses', auth, async (c) => {
-  await c.env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)).run();
-  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at, status_updates.delete_after FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
+  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
   return c.json(rows.results);
 });
 
-app.patch('/api/agents/:id/read', auth, async (c) => {
-  const { completed } = await c.req.json<{ completed: boolean }>();
-  const now = Math.floor(Date.now() / 1000);
-  await c.env.DB.prepare('UPDATE status_updates SET read_at = COALESCE(read_at, ?), delete_after = CASE WHEN ? THEN COALESCE(delete_after, ? + 1800) ELSE NULL END WHERE agent_id = ? AND user_id = ?')
-    .bind(now, completed ? 1 : 0, now, c.req.param('id'), c.get('userId')).run();
+app.post('/api/agents/archive-stale', auth, async (c) => {
+  await c.env.DB.prepare("UPDATE agents SET archived_at = CURRENT_TIMESTAMP WHERE user_id = ? AND last_seen_at <= datetime('now', '-5 minutes') AND (archived_at IS NULL OR last_seen_at > archived_at)")
+    .bind(c.get('userId')).run();
   return c.json({ ok: true });
 });
 
-app.delete('/api/agents/:id', auth, async (c) => {
-  const agent = await c.env.DB.prepare('SELECT id FROM agents WHERE id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')).first();
-  if (!agent) return c.json({ error: 'Agent not found' }, 404);
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM status_updates WHERE agent_id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')),
-    c.env.DB.prepare('DELETE FROM agents WHERE id = ? AND user_id = ?').bind(c.req.param('id'), c.get('userId')),
-  ]);
-  return c.json({ ok: true });
-});
-
-app.patch('/api/statuses/:id/read', auth, async (c) => {
-  const { completed } = await c.req.json<{ completed: boolean }>();
-  const now = Math.floor(Date.now() / 1000);
-  const result = await c.env.DB.prepare('UPDATE status_updates SET read_at = COALESCE(read_at, ?), delete_after = CASE WHEN ? THEN COALESCE(delete_after, ? + 1800) ELSE NULL END WHERE id = ? AND user_id = ?')
-    .bind(now, completed ? 1 : 0, now, c.req.param('id'), c.get('userId')).run();
-  if (!result.meta.changes) return c.json({ error: 'Status report not found' }, 404);
-  return c.json({ readAt: now, deleteAfter: completed ? now + 1800 : null });
-});
-
-app.delete('/api/statuses/:id', auth, async (c) => {
-  const result = await c.env.DB.prepare('DELETE FROM status_updates WHERE id = ? AND user_id = ?')
+app.patch('/api/agents/:id/archive', auth, async (c) => {
+  const result = await c.env.DB.prepare('UPDATE agents SET archived_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?')
     .bind(c.req.param('id'), c.get('userId')).run();
-  if (!result.meta.changes) return c.json({ error: 'Status report not found' }, 404);
+  if (!result.meta.changes) return c.json({ error: 'Agent not found' }, 404);
   return c.json({ ok: true });
 });
 
@@ -396,7 +374,7 @@ app.post('/mcp', async (c) => {
     const id = crypto.randomUUID();
     await c.env.DB.batch([
       c.env.DB.prepare('INSERT INTO status_updates (id, user_id, token_id, agent_id, ciphertext) VALUES (?, ?, ?, ?, ?)').bind(id, apiToken.user_id, apiToken.id, agentId, JSON.stringify(envelope)),
-      c.env.DB.prepare('UPDATE agents SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').bind(agentId),
+      c.env.DB.prepare('UPDATE agents SET last_seen_at = CURRENT_TIMESTAMP, archived_at = NULL WHERE id = ?').bind(agentId),
       c.env.DB.prepare('UPDATE api_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?').bind(apiToken.id),
     ]);
     return c.json({ jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text: `Status published: ${id}` }], structuredContent: { id } } });
@@ -409,9 +387,6 @@ app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 export default {
   fetch: app.fetch,
   scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext) {
-    context.waitUntil(env.DB.batch([
-      env.DB.prepare('DELETE FROM status_updates WHERE delete_after IS NOT NULL AND delete_after <= ?').bind(Math.floor(Date.now() / 1000)),
-      env.DB.prepare("DELETE FROM mcp_sessions WHERE last_seen_at < datetime('now', '-7 days')"),
-    ]));
+    context.waitUntil(env.DB.prepare("DELETE FROM mcp_sessions WHERE last_seen_at < datetime('now', '-7 days')").run());
   },
 };
