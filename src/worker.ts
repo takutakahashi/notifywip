@@ -12,6 +12,7 @@ import {
 import { z } from 'zod';
 import { randomBase64url, sha256, base64urlToBytes, bytesToBase64url } from './crypto';
 import type { EncryptedEnvelope, StatusPayload } from './shared';
+import { isSafeExternalUrl } from './url-policy';
 
 interface Env {
   DB: D1Database;
@@ -247,7 +248,7 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 });
 
 app.get('/api/statuses', auth, async (c) => {
-  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC, status_updates.rowid DESC LIMIT 200').bind(c.get('userId')).all();
+  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, agents.url AS agent_url, status_updates.ciphertext, status_updates.created_at, status_updates.read_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC, status_updates.rowid DESC LIMIT 200').bind(c.get('userId')).all();
   return c.json(rows.results);
 });
 
@@ -307,6 +308,10 @@ const statusSchema = z.object({
   title: z.string().min(1).max(160),
   status: z.enum(['in_progress', 'done', 'need_action']),
   tasks: z.array(z.object({ status: z.enum(['in_progress', 'done', 'need_action']), comment: z.string().min(1).max(2000), timestamp: z.string().datetime() })).max(100),
+  links: z.array(z.object({
+    label: z.string().min(1).max(120),
+    url: z.string().max(2048).refine(isSafeExternalUrl, 'URL must use http or https'),
+  })).max(20).optional(),
 });
 
 const encryptStatus = async (publicKeyDer: string, payload: StatusPayload): Promise<EncryptedEnvelope> => {
@@ -341,8 +346,8 @@ app.post('/mcp', async (c) => {
     result: {
       tools: [{
         name: 'start_agent',
-        description: 'Start a new agent run and receive the agent_id required by publish_status',
-        inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Human-readable agent or run name' } }, required: ['name'] },
+        description: 'Start a new agent run, optionally linking its operation page, and receive the agent_id required by publish_status',
+        inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Human-readable agent or run name' }, url: { type: 'string', format: 'uri', description: 'Optional HTTP(S) URL for this agent operation page' } }, required: ['name'] },
       }, {
         name: 'publish_status',
         description: 'Publish an encrypted AI work status and its chronological task updates',
@@ -364,6 +369,19 @@ app.post('/mcp', async (c) => {
                 required: ['status', 'comment', 'timestamp'],
               },
             },
+            links: {
+              type: 'array',
+              description: 'Optional links shown with this notification',
+              maxItems: 20,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string', description: 'Human-readable link label' },
+                  url: { type: 'string', format: 'uri', description: 'HTTP(S) URL to open' },
+                },
+                required: ['label', 'url'],
+              },
+            },
           },
           required: ['agent_id', 'title', 'status', 'tasks'],
         },
@@ -371,15 +389,18 @@ app.post('/mcp', async (c) => {
     },
   });
   if (request.method === 'tools/call' && request.params?.name === 'start_agent') {
-    const parsed = z.object({ name: z.string().min(1).max(120) }).safeParse(request.params.arguments);
+    const parsed = z.object({
+      name: z.string().min(1).max(120),
+      url: z.string().max(2048).refine(isSafeExternalUrl, 'URL must use http or https').optional(),
+    }).safeParse(request.params.arguments);
     if (!parsed.success) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: z.prettifyError(parsed.error) } });
     const sessionId = c.req.header('Mcp-Session-Id');
     if (!sessionId) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Mcp-Session-Id required. Initialize the MCP session first.' } });
     const session = await c.env.DB.prepare('SELECT agent_id FROM mcp_sessions WHERE id = ? AND token_id = ? AND user_id = ?')
       .bind(sessionId, apiToken.id, apiToken.user_id).first<{ agent_id: string }>();
     if (!session) return c.json({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'MCP session not found. Initialize a new session.' } });
-    const result = await c.env.DB.prepare('INSERT OR IGNORE INTO agents (id, user_id, token_id, name) VALUES (?, ?, ?, ?)')
-      .bind(session.agent_id, apiToken.user_id, apiToken.id, parsed.data.name).run();
+    const result = await c.env.DB.prepare('INSERT OR IGNORE INTO agents (id, user_id, token_id, name, url) VALUES (?, ?, ?, ?, ?)')
+      .bind(session.agent_id, apiToken.user_id, apiToken.id, parsed.data.name, parsed.data.url ?? null).run();
     await c.env.DB.prepare('UPDATE mcp_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?').bind(sessionId).run();
     const reused = !result.meta.changes;
     const message = reused

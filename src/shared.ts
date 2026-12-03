@@ -6,10 +6,16 @@ export interface TaskUpdate {
   timestamp: string;
 }
 
+export interface StatusLink {
+  label: string;
+  url: string;
+}
+
 export interface StatusPayload {
   title: string;
   status: WorkStatus;
   tasks: TaskUpdate[];
+  links?: StatusLink[];
 }
 
 export interface EncryptedEnvelope {
