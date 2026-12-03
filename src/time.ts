@@ -5,8 +5,10 @@ export const parseUtcTimestamp = (value: string): Date => {
   return new Date(normalized);
 };
 
+export const clientTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export const formatTime = (value: string): string => new Intl.DateTimeFormat('ja-JP', {
   dateStyle: 'medium',
   timeStyle: 'short',
-  timeZone: 'Asia/Tokyo',
+  timeZone: clientTimeZone,
 }).format(parseUtcTimestamp(value));
