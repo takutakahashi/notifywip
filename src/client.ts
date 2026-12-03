@@ -3,6 +3,7 @@ import { base64urlToBytes, bytesToBase64url, normalizeBufferSource } from './cry
 import { hasUnreadNeedAction, shouldAutoArchive } from './archive-policy';
 import { groupStatusesNewestFirst } from './status-order';
 import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
+import { formatTime } from './time';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 let privateKey: CryptoKey | null = null;
@@ -134,8 +135,6 @@ const login = async (): Promise<void> => {
 const signal = (status: WorkStatus = 'in_progress') => `<span class="signal ${status}" aria-hidden="true"><i></i><i></i><i></i></span>`;
 const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zm6 8h6"/></svg>';
 const label: Record<WorkStatus, string> = { in_progress: '進行中', done: '完了', need_action: '対応が必要' };
-const formatTime = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
-
 const decryptStatus = async (envelope: EncryptedEnvelope): Promise<StatusPayload> => {
   if (!privateKey) throw new Error('Decryption key is not available');
   const rawAes = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, base64urlToBytes(envelope.wrappedKey));
