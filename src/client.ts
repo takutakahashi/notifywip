@@ -1,6 +1,7 @@
 import './style.css';
 import { base64urlToBytes, bytesToBase64url, normalizeBufferSource } from './crypto';
 import { hasUnreadNeedAction, shouldAutoArchive } from './archive-policy';
+import { groupStatusesNewestFirst } from './status-order';
 import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -194,8 +195,7 @@ const renderDashboard = async () => {
   const rows = await request<Array<{ id: string; agent_id: string; agent_name: string; ciphertext: string; created_at: string; read_at: number | null }>>('/api/statuses');
   const decrypted = await Promise.all(rows.map(async (row) => ({ ...row, payload: await decryptStatus(JSON.parse(row.ciphertext)) })));
   if (activePage !== 'statuses' || renderId !== dashboardRenderId) return;
-  const grouped = new Map<string, typeof decrypted>();
-  decrypted.forEach((item) => grouped.set(item.agent_id, [...(grouped.get(item.agent_id) ?? []), item]));
+  const grouped = groupStatusesNewestFirst(decrypted);
   const archiveCandidates = [...grouped.entries()]
     .filter(([, reports]) => shouldAutoArchive(reports))
     .map(([agentId]) => agentId);

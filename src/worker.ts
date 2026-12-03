@@ -247,7 +247,7 @@ app.post('/api/passkey-invitations/complete', async (c) => {
 });
 
 app.get('/api/statuses', auth, async (c) => {
-  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC LIMIT 200').bind(c.get('userId')).all();
+  const rows = await c.env.DB.prepare('SELECT status_updates.id, status_updates.agent_id, agents.name AS agent_name, status_updates.ciphertext, status_updates.created_at, status_updates.read_at FROM status_updates JOIN agents ON agents.id = status_updates.agent_id WHERE status_updates.user_id = ? AND agents.archived_at IS NULL ORDER BY status_updates.created_at DESC, status_updates.rowid DESC LIMIT 200').bind(c.get('userId')).all();
   return c.json(rows.results);
 });
 
