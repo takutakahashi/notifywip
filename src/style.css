@@ -61,6 +61,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(20,85,192,.2
 .account { margin-top: auto; padding: 16px 8px 0; border-top: 1px solid rgba(255,255,255,.08); }.account strong { display: block; font-weight: 500; }.account span { display: block; color: #7a8296; font-size: 13px; margin-top: 4px; }
 .content { padding: 40px clamp(24px, 5vw, 72px) 80px; max-width: 1480px; width: 100%; }
 .page-head { display: flex; justify-content: space-between; gap: 24px; align-items: flex-end; margin-bottom: 40px; }.page-head h1 { margin: 0 0 8px; font-size: 34px; font-weight: 500; letter-spacing: -.02em; }.page-head p { margin: 0; color: var(--secondary); }
+.page-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .page-title-row { display: flex; align-items: baseline; gap: 12px; }.page-title-row h1 { margin-bottom: 8px; }.status-count { color: var(--muted); font: 12px "IBM Plex Mono", monospace; font-variant-numeric: tabular-nums; }
 .status-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
 .status-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: 0 1px 2px rgba(0,0,0,.03); min-width: 0; }
