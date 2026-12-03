@@ -20,6 +20,12 @@ WebAuthn PRF に対応したブラウザと Passkey が必要です。PRF 非対
 {
   "title": "リリース準備",
   "status": "in_progress",
+  "links": [
+    {
+      "label": "Pull Request",
+      "url": "https://github.com/example/repository/pull/123"
+    }
+  ],
   "tasks": [
     {
       "status": "done",
@@ -36,6 +42,7 @@ WebAuthn PRF に対応したブラウザと Passkey が必要です。PRF 非対
 ```
 
 status は `in_progress`、`done`、`need_action` のいずれかです。
+`links` には通知から開く任意の HTTP(S) URL を最大20件登録できます。エージェントの操作ページは `start_agent` の `url` に指定すると、エージェント名から常に開けます。
 
 ## 開発
 
