@@ -1,6 +1,6 @@
 import './style.css';
 import { base64urlToBytes, bytesToBase64url, normalizeBufferSource } from './crypto';
-import { hasUnreadNeedAction, shouldAutoArchive } from './archive-policy';
+import { hasUnreadReports, shouldAutoArchive } from './archive-policy';
 import { groupStatusesNewestFirst } from './status-order';
 import type { EncryptedEnvelope, StatusPayload, WorkStatus } from './shared';
 import { formatTime } from './time';
@@ -204,11 +204,11 @@ const renderDashboard = async () => {
     archivedAgentIds.forEach((agentId) => grouped.delete(agentId));
   }
   const readAgentIds = [...grouped.entries()]
-    .filter(([, reports]) => !hasUnreadNeedAction(reports))
+    .filter(([, reports]) => !hasUnreadReports(reports))
     .map(([agentId]) => agentId);
   const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
     const latest = reports[0]!;
-    const isUnread = hasUnreadNeedAction(reports);
+    const isUnread = hasUnreadReports(reports);
     const details = reports.map((item) => {
       const distinctTitle = item.payload.title.trim() !== item.agent_name.trim();
       const links = item.payload.links?.length ? `<div class="agent-event-links">${item.payload.links.map((link) => `<a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join('')}</div>` : '';
