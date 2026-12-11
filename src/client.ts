@@ -206,6 +206,7 @@ const renderDashboard = async () => {
   const readAgentIds = [...grouped.entries()]
     .filter(([, reports]) => !hasUnreadReports(reports))
     .map(([agentId]) => agentId);
+  const allAgentIds = [...grouped.keys()];
   const tableRows = [...grouped.entries()].map(([agentId, reports]) => {
     const latest = reports[0]!;
     const isUnread = hasUnreadReports(reports);
@@ -217,7 +218,7 @@ const renderDashboard = async () => {
     const agentName = latest.agent_url ? `<a class="agent-link" href="${escapeHtml(latest.agent_url)}" target="_blank" rel="noopener noreferrer" data-agent-link>${escapeHtml(latest.agent_name)}<span aria-hidden="true">↗</span></a>` : `<strong>${escapeHtml(latest.agent_name)}</strong>`;
     return `<details class="agent-row${isUnread ? ' is-unread' : ''}" data-agent-id="${agentId}"><summary><span class="agent-main">${signal(latest.payload.status)}<span>${agentName}<small>${escapeHtml(latest.payload.title)}</small></span></span><span class="status-label" data-status="${latest.payload.status}">${label[latest.payload.status]}</span><time>${formatTime(latest.created_at)}</time><span class="agent-count">${reports.length}件</span><span class="row-actions"><button class="archive-button" data-archive-agent="${agentId}" aria-label="${escapeHtml(latest.agent_name)}をアーカイブ" title="アーカイブ">${archiveIcon}</button></span></summary><div class="agent-timeline">${details}</div></details>`;
   }).join('');
-  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><div class="page-actions">${readAgentIds.length ? '<button class="secondary" id="archive-read">既読をすべてアーカイブ</button>' : ''}<button class="secondary" id="logout">ログアウト</button></div></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
+  const body = `<header class="page-head"><div><div class="page-title-row"><h1>稼働状況</h1>${grouped.size ? `<span class="status-count">${grouped.size} agents</span>` : ''}</div><p>エージェントごとに、最新の報告と履歴を表示しています</p></div><div class="page-actions">${readAgentIds.length ? '<button class="secondary" id="archive-read">既読をアーカイブ</button>' : ''}${allAgentIds.length ? '<button class="secondary" id="read-and-archive-all">すべてを既読にしてアーカイブ</button>' : ''}<button class="secondary" id="logout">ログアウト</button></div></header>${tableRows ? `<section class="agent-table"><div class="agent-table-head"><span>エージェント</span><span>状態</span><span>更新</span><span>通知</span><span></span></div>${tableRows}</section>` : `<section class="empty"><div>${signal()}<h2>まだ報告はありません</h2></div></section>`}`;
   app.innerHTML = shell('statuses', body); bindNavigation();
   document.querySelectorAll<HTMLAnchorElement>('[data-agent-link]').forEach((link) => link.onclick = (event) => event.stopPropagation());
   document.querySelectorAll<HTMLButtonElement>('[data-archive-agent]').forEach((button) => button.onclick = async (event) => { event.preventDefault(); event.stopPropagation(); await request(`/api/agents/${button.dataset.archiveAgent}/archive`, { method: 'PATCH' }); await renderDashboard(); });
@@ -229,6 +230,17 @@ const renderDashboard = async () => {
       await renderDashboard();
     } catch (cause) {
       archiveReadButton.disabled = false;
+      throw cause;
+    }
+  };
+  const readAndArchiveAllButton = document.querySelector<HTMLButtonElement>('#read-and-archive-all');
+  if (readAndArchiveAllButton) readAndArchiveAllButton.onclick = async () => {
+    readAndArchiveAllButton.disabled = true;
+    try {
+      await request('/api/agents/read-and-archive', { method: 'PATCH', body: JSON.stringify({ agentIds: allAgentIds }) });
+      await renderDashboard();
+    } catch (cause) {
+      readAndArchiveAllButton.disabled = false;
       throw cause;
     }
   };

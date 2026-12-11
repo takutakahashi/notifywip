@@ -272,6 +272,20 @@ app.patch('/api/agents/archive', auth, zValidator('json', archiveCandidatesSchem
   return c.json({ archivedAgentIds: archived.results.map((agent) => agent.id) });
 });
 
+app.patch('/api/agents/read-and-archive', auth, zValidator('json', archiveCandidatesSchema), async (c) => {
+  const { agentIds } = c.req.valid('json');
+  if (!agentIds.length) return c.json({ ok: true });
+  const placeholders = agentIds.map(() => '?').join(', ');
+  const userId = c.get('userId');
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE status_updates SET read_at = unixepoch() WHERE user_id = ? AND agent_id IN (${placeholders}) AND read_at IS NULL`)
+      .bind(userId, ...agentIds),
+    c.env.DB.prepare(`UPDATE agents SET archived_at = CURRENT_TIMESTAMP WHERE user_id = ? AND id IN (${placeholders}) AND archived_at IS NULL`)
+      .bind(userId, ...agentIds),
+  ]);
+  return c.json({ ok: true });
+});
+
 const readStatusesSchema = z.object({ statusIds: z.array(z.string().uuid()).min(1).max(200) });
 
 app.patch('/api/statuses/read', auth, zValidator('json', readStatusesSchema), async (c) => {
